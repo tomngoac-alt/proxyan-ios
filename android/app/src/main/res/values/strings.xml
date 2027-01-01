@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Proxyan</string>
+    <string name="sc_connect">Bật VPN ngay</string>
+    <string name="sc_fast">Tự chọn node nhanh</string>
+    <string name="sc_disconnect">Ngắt VPN</string>
+    <string name="sc_toggle">Đảo Bật/Tắt VPN</string>
+</resources>

@@ -1,4 +1,4 @@
-name: Build ProxyanClient TrollStore IPA
+name: Build ProxyanClient (iOS IPA + Android APK)
 
 on:
   push:
@@ -132,13 +132,111 @@ jobs:
             ProxyanClient-TrollStore.tipa
           retention-days: 30
 
-      - name: Publish Direct Download Release (IPA & TIPA)
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Download official XTLS/libXray v26.12.31 (Android AAR)
+        run: |
+          mkdir -p android/app/libs /tmp/libxray_android
+          curl -fSL "https://github.com/XTLS/libXray/releases/download/v26.12.31/libxray-android.zip" -o /tmp/libxray_android/libxray-android.zip
+          unzip -q /tmp/libxray_android/libxray-android.zip -d /tmp/libxray_android/extracted
+          AAR_PATH=$(find /tmp/libxray_android/extracted -name "libXray.aar" | head -n 1)
+          if [ -z "$AAR_PATH" ]; then
+            echo "ERROR: libXray.aar not found in libxray-android.zip!"
+            find /tmp/libxray_android/extracted -maxdepth 4
+            exit 1
+          fi
+          cp "$AAR_PATH" android/app/libs/libXray.aar
+          ls -lh android/app/libs/libXray.aar
+
+      - name: Ensure Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            yes | "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null || true
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Build Android Release APK (Xray-core + VpnService TUN)
+        run: |
+          gradle -p android assembleRelease --no-daemon --stacktrace
+
+      - name: Verify & Prepare APK
+        run: |
+          SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "ERROR: APK not found at $SRC"
+            find android/app/build/outputs -maxdepth 5 || true
+            exit 1
+          fi
+          cp "$SRC" ProxyanClient-Android.apk
+          ls -lh ProxyanClient-Android.apk
+          unzip -l ProxyanClient-Android.apk | grep -E "AndroidManifest.xml|lib/arm64-v8a/libgojni.so|lib/armeabi-v7a/libgojni.so|classes.dex" | head -n 12
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProxyanClient-Android-APK
+          path: ProxyanClient-Android.apk
+          retention-days: 30
+
+  publish-release:
+    needs: [ build-ipa, build-apk ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download iOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ProxyanClient-TrollStore-IPA
+          path: dist
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ProxyanClient-Android-APK
+          path: dist
+
+      - name: List release files
+        run: ls -lh dist
+
+      - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.2.1
-          name: "Proxyan Client iOS v5.2.1 (Bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong Cài đặt)"
-          body: "Bản v5.2.1 bổ sung thẻ bật nhanh Spoof SNI (Tự động & Tùy chỉnh kèm preset) và Phân mảnh chống DPI kiểu Magic V2Ray (FinalMask TCP Fragment với 3 preset Magic Chuẩn / Cắt sâu SNI / Nhẹ) ngay trong tab Cài đặt, đồng bộ 2 chiều với cấu hình chi tiết ở tab Quy tắc. Toàn bộ tính năng v5.2 vẫn giữ nguyên."
+          tag_name: v5.3
+          name: "Proxyan Client v5.3 — 1 link cho cả iOS (TrollStore) & Android (APK)"
+          body: |
+            Bản phát hành hợp nhất **v5.3** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+
+            **Tải về:**
+            - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore)
+            - Android: `ProxyanClient-Android.apk` (arm64-v8a + armeabi-v7a, Android 7.0+)
+
+            **Tính năng đầy đủ trên cả 2 nền tảng:**
+            - Xray-core: VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / WireGuard + SOCKS5 / HTTP
+            - Định tuyến Toàn cục / Bỏ qua VN (Web .vn, ngân hàng VN, Zalo, VNeID, MoMo đi trực tiếp)
+            - Magic V2Ray: Spoof SNI (Tự động & Tùy chỉnh kèm preset) + Phân mảnh chống DPI FinalMask TCP Fragment (Magic Chuẩn / Cắt sâu SNI / Nhẹ) cả ở Cài đặt lẫn Quy tắc
+            - Nhập Clash YAML & Subscription V2Ray/Base64, tự làm mới ngầm mỗi 12 giờ, hiển thị hạn mức gói
+            - Quét QR Camera/ảnh, dán link, ghim máy chủ, dọn node chết, tự chọn node nhanh nhất, đo ping từng node / tất cả
+            - Đo tốc độ mạng (Speedtest), kiểm tra chặn Google/YouTube/TikTok/ChatGPT/Telegram, IP công khai
+            - Chặn quảng cáo + chặn cập nhật iOS/Android, DNS DoH, MTU, UDP, bỏ qua LAN, tự kết nối lại sau khởi động
+            - Sao lưu/khôi phục JSON (file & clipboard), phím tắt URL scheme `proxyan://`, tự kiểm tra cập nhật bản mới
           files: |
-            ProxyanClient-TrollStore.ipa
-            ProxyanClient-TrollStore.tipa
+            dist/ProxyanClient-TrollStore.ipa
+            dist/ProxyanClient-TrollStore.tipa
+            dist/ProxyanClient-Android.apk
           make_latest: true

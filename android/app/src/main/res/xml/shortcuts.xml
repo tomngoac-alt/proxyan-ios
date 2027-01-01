@@ -1,0 +1,38 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="connect"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_connect"
+        android:shortcutLongLabel="@string/sc_connect">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="proxyan://connect" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="fast"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_fast"
+        android:shortcutLongLabel="@string/sc_fast">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="proxyan://fast" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="disconnect"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_disconnect"
+        android:shortcutLongLabel="@string/sc_disconnect">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="proxyan://disconnect" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="toggle"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/sc_toggle"
+        android:shortcutLongLabel="@string/sc_toggle">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="proxyan://toggle" />
+    </shortcut>
+</shortcuts>
