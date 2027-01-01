@@ -44,15 +44,25 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Ad-hoc Sign with XML + DER Entitlements (codesign) & Package TrollStore IPA
+      - name: Verify Info.plists, Sign with XML+DER Entitlements & Package IPA
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/ProxyanClient.app"
           APPEX_PATH="$APP_PATH/PlugIns/PacketTunnel.appex"
 
-          if [ ! -d "$APP_PATH" ]; then
-            echo "ERROR: ProxyanClient.app not found!"
+          if [ ! -d "$APP_PATH" ] || [ ! -d "$APPEX_PATH" ]; then
+            echo "ERROR: App or PacketTunnel.appex not found!"
             exit 1
           fi
+
+          # CRITICAL: Verify NSExtension survived into compiled PacketTunnel.appex/Info.plist
+          echo "=== Verifying PacketTunnel.appex/Info.plist ==="
+          plutil -p "$APPEX_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX_PATH/Info.plist" | grep -qF "com.apple.networkextension.packet-tunnel"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$APPEX_PATH/Info.plist" | grep -qF "PacketTunnelProvider"
+
+          echo "=== Verifying ProxyanClient.app/Info.plist ==="
+          plutil -p "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PATH/Info.plist" >/dev/null
 
           # Normalize line endings on entitlements files
           tr -d '\r' < PacketTunnel/PacketTunnel.entitlements > /tmp/PacketTunnel.entitlements
@@ -72,30 +82,26 @@ jobs:
             fi
           done
 
-          # 1. Sign PacketTunnel.appex with both XML and DER entitlements (required for iOS 15+ & TrollStore)
+          # 1. Sign PacketTunnel.appex with XML + DER entitlements
           /usr/bin/codesign --force --sign - \
             --entitlements /tmp/PacketTunnel.entitlements \
             --timestamp=none \
             --generate-entitlement-der \
             "$APPEX_PATH"
 
-          echo "=== Verified PacketTunnel.appex Entitlements ==="
           APPEX_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APPEX_PATH" 2>/dev/null)
-          echo "$APPEX_ENT"
           for req in "TROLLTROLL.com.proxyan.client.PacketTunnel" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
             echo "$APPEX_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in PacketTunnel!" >&2; exit 1; }
           done
 
-          # 2. Sign ProxyanClient.app container bundle with both XML and DER entitlements
+          # 2. Sign ProxyanClient.app container bundle with XML + DER entitlements
           /usr/bin/codesign --force --sign - \
             --entitlements /tmp/ProxyanClient.entitlements \
             --timestamp=none \
             --generate-entitlement-der \
             "$APP_PATH"
 
-          echo "=== Verified ProxyanClient.app Entitlements ==="
           APP_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null)
-          echo "$APP_ENT"
           for req in "TROLLTROLL.com.proxyan.client" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
             echo "$APP_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in ProxyanClient!" >&2; exit 1; }
           done
@@ -120,9 +126,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1-latest
-          name: "Proxyan Client iOS v2.1 Pro (TrollStore VPN Fix)"
-          body: "Bản v2.1 Pro đã ký chuẩn XML + DER Entitlements (`packet-tunnel-provider`, `TROLLTROLL`, App Group) bằng Apple `codesign` để iOS bật hộp thoại xin quyền VPN trên TrollStore."
+          tag_name: v3.0-latest
+          name: "Proxyan Client iOS v3.0 (Happ / v2RayTun Edition - TrollStore)"
+          body: "Sửa triệt để lỗi NSExtension trong PacketTunnel.appex/Info.plist + nâng cấp trọn bộ giao diện 3 tab kiểu Happ/v2RayTun (nút nguồn tròn, Ping tất cả, Quét QR, Subscription URL, Quy tắc DNS/MTU/UDP, Chẩn đoán VPN)."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

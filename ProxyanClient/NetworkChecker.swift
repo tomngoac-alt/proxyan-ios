@@ -107,4 +107,59 @@ enum NetworkChecker {
             }.resume()
         }.resume()
     }
+
+    /// Fetches a Happ/v2Ray-style subscription URL (plain text or base64 list of socks5:// or http:// proxy URIs).
+    static func importSubscription(urlString: String, completion: @escaping (Result<[SavedProxyProfile], Error>) -> Void) {
+        let clean = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: clean) else {
+            completion(.failure(URLError(.badURL)))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10.0
+        req.setValue("Proxyan-iOS/3.0", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { data, _, error in
+            if let error = error {
+                DispatchQueue.main.async { completion(.failure(error)) }
+                return
+            }
+            guard let data = data, let rawText = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async { completion(.failure(URLError(.cannotDecodeContentData))) }
+                return
+            }
+
+            let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let decodedText: String
+            if !trimmed.contains("://"),
+               let b64Data = Data(base64Encoded: trimmed.replacingOccurrences(of: "\n", with: ""), options: .ignoreUnknownCharacters),
+               let s = String(data: b64Data, encoding: .utf8) {
+                decodedText = s
+            } else {
+                decodedText = trimmed
+            }
+
+            var results: [SavedProxyProfile] = []
+            for line in decodedText.components(separatedBy: .newlines) {
+                let l = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !l.isEmpty, !l.hasPrefix("#") else { continue }
+                if let parsed = NetworkDiagnostics.parseProxyUri(l) {
+                    let name = parsed.name ?? "\(parsed.config.mode == .socks5Full ? "SOCKS5" : "HTTP") \(parsed.config.host):\(parsed.config.port)"
+                    results.append(SavedProxyProfile(name: name, config: parsed.config))
+                }
+            }
+
+            DispatchQueue.main.async {
+                if results.isEmpty {
+                    completion(.failure(NSError(
+                        domain: "com.proxyan.client",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy link socks5:// hoặc http:// nào trong Subscription"]
+                    )))
+                } else {
+                    completion(.success(results))
+                }
+            }
+        }.resume()
+    }
 }

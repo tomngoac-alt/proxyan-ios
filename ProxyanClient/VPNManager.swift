@@ -14,12 +14,17 @@ final class VPNManager: ObservableObject {
 
     @Published var pingMs: Int?
     @Published var isPinging: Bool = false
+    @Published var profilePings: [UUID: Int] = [:] // -1 = timeout/fail, >0 = ms
+    @Published var isPingingAll: Bool = false
+
     @Published var publicIp: PublicIpInfo?
     @Published var isCheckingIp: Bool = false
     @Published var ipCheckError: String?
+    @Published var autoCheckIpOnConnect: Bool = true
 
     @Published var errorMessage: String?
     @Published var infoBanner: String?
+    @Published var lastDisconnectReason: String = "Không có"
     @Published var logText: String = SharedStore.readLogs()
 
     private var manager: NETunnelProviderManager?
@@ -45,11 +50,12 @@ final class VPNManager: ObservableObject {
             self.refreshLifetime()
 
             if conn.status == .connected {
+                self.errorMessage = nil
                 if self.localConnectStart == nil {
                     self.localConnectStart = Date()
                 }
                 self.startStatsPolling()
-                if oldStatus != .connected {
+                if oldStatus != .connected && self.autoCheckIpOnConnect {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                         self?.checkPublicIp()
                     }
@@ -58,6 +64,10 @@ final class VPNManager: ObservableObject {
                 self.localConnectStart = nil
                 self.connectedSeconds = 0
                 self.stopStatsPolling()
+
+                if oldStatus == .connecting || oldStatus == .connected || oldStatus == .reasserting {
+                    self.inspectLastDisconnectError(conn)
+                }
             }
         }
     }
@@ -67,6 +77,25 @@ final class VPNManager: ObservableObject {
             NotificationCenter.default.removeObserver(obs)
         }
         stopStatsPolling()
+    }
+
+    private func inspectLastDisconnectError(_ conn: NEVPNConnection) {
+        if #available(iOS 16.0, *) {
+            conn.fetchLastDisconnectError { [weak self] err in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if let err = err {
+                        let desc = err.localizedDescription
+                        self.lastDisconnectReason = desc
+                        if !desc.isEmpty {
+                            self.errorMessage = "Tunnel ngắt kết nối: \(desc)"
+                            SharedStore.appendLog("LỖI Tunnel: \(desc)")
+                            self.refreshLogs()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func loadManager() {
@@ -102,6 +131,17 @@ final class VPNManager: ObservableObject {
         }
     }
 
+    func switchAndReconnect(config: ProxyConfigModel) {
+        if status == .connected || status == .connecting {
+            disconnect()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.connect(config: config)
+            }
+        } else {
+            SharedStore.saveConfig(config)
+        }
+    }
+
     func connect(config: ProxyConfigModel) {
         SharedStore.saveConfig(config)
         let targetManager = manager ?? NETunnelProviderManager()
@@ -115,7 +155,7 @@ final class VPNManager: ObservableObject {
         }
 
         targetManager.protocolConfiguration = proto
-        targetManager.localizedDescription = "Proxyan v2.0"
+        targetManager.localizedDescription = "Proxyan"
         targetManager.isEnabled = true
 
         if config.onDemandKeepAlive {
@@ -153,6 +193,8 @@ final class VPNManager: ObservableObject {
                             self.localConnectStart = Date()
                             self.prevSampleDate = Date()
                             try targetManager.connection.startVPNTunnel()
+                            SharedStore.appendLog("Đang khởi chạy Tunnel → \(config.host):\(config.port)...")
+                            self.refreshLogs()
                         } catch {
                             self.errorMessage = "Không thể bật VPN: \(error.localizedDescription)"
                             SharedStore.appendLog("LỖI bật VPN: \(error.localizedDescription)")
@@ -186,10 +228,28 @@ final class VPNManager: ObservableObject {
             self.isPinging = false
             self.pingMs = ms
             if ms == nil {
-                self.errorMessage = "Không phản hồi TCP tại \(host):\(port) — hãy kiểm tra Proxyan trên Android đã bật chưa."
+                self.errorMessage = "Không phản hồi TCP tại \(host):\(port) — kiểm tra Proxyan trên Android đã bật chưa."
             } else {
                 self.errorMessage = nil
             }
+        }
+    }
+
+    func pingAll(profiles: [SavedProxyProfile]) {
+        guard !isPingingAll, !profiles.isEmpty else { return }
+        isPingingAll = true
+        profilePings = [:]
+
+        let group = DispatchGroup()
+        for item in profiles {
+            group.enter()
+            NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { [weak self] ms in
+                self?.profilePings[item.id] = ms ?? -1
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.isPingingAll = false
         }
     }
 
@@ -218,7 +278,7 @@ final class VPNManager: ObservableObject {
     }
 
     func refreshLogs() {
-        logText = SharedStore.readLogs(maxLines: 100)
+        logText = SharedStore.readLogs(maxLines: 120)
     }
 
     func clearLogs() {
