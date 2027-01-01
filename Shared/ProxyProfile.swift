@@ -26,9 +26,6 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var bypassLan: Bool
     public var onDemandKeepAlive: Bool
     public var bypassDomains: String
-    public var bypassLan: Bool
-    public var onDemandKeepAlive: Bool
-    public var bypassDomains: String
     public var mtu: Int
 
     public init(
@@ -42,9 +39,6 @@ public struct ProxyConfigModel: Codable, Equatable {
         bypassLan: Bool = true,
         onDemandKeepAlive: Bool = false,
         bypassDomains: String = "captive.apple.com, *.local",
-        bypassLan: Bool = true,
-        onDemandKeepAlive: Bool = false,
-        bypassDomains: String = "captive.apple.com, *.local",
         mtu: Int = 1500
     ) {
         self.mode = mode
@@ -54,9 +48,6 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.password = password
         self.dnsServer = dnsServer
         self.enableUdp = enableUdp
-        self.bypassLan = bypassLan
-        self.onDemandKeepAlive = onDemandKeepAlive
-        self.bypassDomains = bypassDomains
         self.bypassLan = bypassLan
         self.onDemandKeepAlive = onDemandKeepAlive
         self.bypassDomains = bypassDomains
@@ -350,26 +341,6 @@ public enum SharedStore {
         if mb < 1024.0 { return String(format: "%.2f MB", mb) }
         let gb = mb / 1024.0
         return String(format: "%.2f GB", gb)
-    }
-
-    public static func formatDuration(_ seconds: Int) -> String {
-        let s = max(0, seconds)
-        let h = s / 3600
-        let m = (s % 3600) / 60
-        let sec = s % 60
-        return String(format: "%02d:%02d:%02d", h, m, sec)
-    }
-
-    public static func currentRamMB() -> Double {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
-        let kr = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        guard kr == KERN_SUCCESS else { return 0 }
-        return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
     public static func formatDuration(_ seconds: Int) -> String {
