@@ -1,50 +1,51 @@
 {
-  "app_overview": "Proxyan Client v5.3: app VPN/Proxy đa nền tảng (iOS TrollStore + Android APK). iOS dùng SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (static libXray.a) + Tun2SocksKit, build trên macOS. Android dùng Kotlin, VpnService TUN + libXray.aar v26.12.31 (Go JNI), build trên Ubuntu. Cùng bộ tính năng: VLESS/VMess/Trojan/SS/HY2/WG + SOCKS5/HTTP, Magic V2Ray Spoof SNI & FinalMask Anti-DPI Fragment, Clash YAML/Sub, QR, Speedtest, kiểm tra chặn dịch vụ, Backup JSON, URL scheme proxyan://. Repo: tomngoac-alt/proxyan-ios.",
+  "app_overview": "Proxyan Client v5.4: app VPN/Proxy đa nền tảng (iOS TrollStore + Home Screen Widget & Android APK + Trạm phát Hotspot/LAN 2 trong 1). iOS dùng SwiftUI, NetworkExtension (NEPacketTunnelProvider), WidgetKit (ProxyanWidget), XTLS/libXray v26.12.31 (static libXray.a) + Tun2SocksKit, build trên macOS. Android dùng Kotlin, VpnService TUN + Quick Settings Tile + libXray.aar v26.12.31 (Go JNI), build trên Ubuntu. Tính năng đồng bộ: VLESS/VMess/Trojan/SS/HY2/WG + SOCKS5/HTTP, Magic V2Ray Spoof SNI (toàn cục + riêng từng node) & FinalMask Anti-DPI Fragment, Visual Node Editor 2 chiều, Real Ping HTTP 204 cho cả 8 giao thức, Auto-Failover Watchdog chạy ngầm, chuyển mạng Wi-Fi/4G mượt + DNS Bootstrap, Clash YAML/Sub, QR, Speedtest, kiểm tra dịch vụ, Backup JSON, URL scheme proxyan://. Repo: tomngoac-alt/proxyan-ios.",
   "architecture_and_files": [
-    "project.yml - XcodeGen spec iOS 15.0, v5.3 build 11; link libXray.a (-lXray -lresolv)",
-    ".github/workflows/build-ipa.yml - 3 job: build-ipa (macOS) + build-apk (Ubuntu JDK17/Gradle 8.7/libXray.aar) + publish-release (gom IPA/TIPA + APK vào 1 release v5.3)",
-    "Shared/ProxyProfile.swift, Shared/XrayBridge.swift, PacketTunnel/*, ProxyanClient/* - toàn bộ mã nguồn iOS (đã cập nhật version 5.3 build 11, UpdateChecker fallback 5.3)",
-    "android/app/build.gradle.kts - com.proxyan.client, minSdk 24, target/compileSdk 34, versionName 5.3 versionCode 11, abiFilters arm64-v8a + armeabi-v7a, ký release bằng proxyan-release.jks, phụ thuộc libXray.aar + zxing-android-embedded",
-    "android/app/src/main/AndroidManifest.xml - quyền VPN/FGS/Camera/Notification/Boot, MainActivity (proxyan:// + ACTION_SEND), ProxyVpnService (specialUse FGS), BootReceiver, FileProvider",
-    "android/app/src/main/java/com/proxyan/client/Models.kt - ProxyProtocol, RoutingMode, SpoofSniMode, ProxyConfigModel (Magic DPI fields), CountryFlagDetector, SavedProxyProfile, SubscriptionQuota/Group, ProxyanBackupPayload, NetworkDiagnostics, SharedStore",
-    "android/app/src/main/java/com/proxyan/client/XrayBridge.kt - LibXray.invoke apiVersion 3, convertLink/validateLink, tuneAndApplyMagicDpi (Spoof SNI auto/custom/link ?spoof= & ?fm=, verifyPeerCertByName, FinalMask TCP fragment, sockopt), buildXrayConfig TUN inbound (env xray.tun.fd), pingBatch, dialer protect callback",
-    "android/app/src/main/java/com/proxyan/client/ProxyVpnService.kt - VpnService + TUN 10.10.10.2/30 + IPv6 fd00::1/126, route 0/0, DNS 1.1.1.1/8.8.8.8, foreground notification, TrafficStats telemetry, BootReceiver onDemand, VpnManager",
-    "android/app/src/main/java/com/proxyan/client/ClashYamlParser.kt, NetworkChecker.kt, QrHelper.kt - parser Clash YAML, TCP ping, IP công khai, import Sub (V2Ray/Base64 + Clash), DownloadSpeedTester, checkPopularServices, ZXing QR tạo/giải mã/chia sẻ",
-    "android/app/src/main/java/com/proxyan/client/MainActivity.kt + HomeTab.kt + RoutingTab.kt + SettingsTab.kt + Ui.kt + UiExtras.kt - 3 tab: Trang chủ (kết nối, IP, server list, gói Sub, QR/dán/thêm, ghim/dọn node), Quy tắc (routing, Spoof SNI, Fragment, tunnel, blocklist '+ Chặn cập nhật iOS/Android', DNS, MTU, bypass), Cài đặt (Magic V2Ray quick card, Speedtest, kiểm tra dịch vụ, Backup/Restore, Shortcuts, Update, Quota, Traffic, Logs, Chẩn đoán)",
-    "android/app/proxyan-release.jks + android/app/src/main/res/* - keystore ký release (alias proxyan) + giao diện/icon/theme/strings/shortcuts",
-    "ProxyanClient-TrollStore.ipa / .tipa (v5.3 build 11, 23.98 MB) + ProxyanClient-Android.apk (v5.3, 71.96 MB, arm64-v8a + armeabi-v7a) đã tải về thư mục gốc"
+    "project.yml - XcodeGen spec iOS 15.0, v5.4 build 12; 3 target: ProxyanClient + PacketTunnel (link libXray.a + Tun2SocksKit) + ProxyanWidget (thuần Swift + WidgetKit ~780 KB, không link libXray.a để siêu nhẹ RAM)",
+    ".github/workflows/build-ipa.yml - 3 job: build-ipa (macOS, kiểm tra NSExtension & ký XML+DER entitlements cho cả PacketTunnel.appex, ProxyanWidget.appex và ProxyanClient.app) + build-apk (Ubuntu JDK17/Gradle 8.7/libXray.aar) + publish-release (gom IPA/TIPA + APK vào release v5.4)",
+    "Shared/ProxyProfile.swift, Shared/XrayBridge.swift - ProxyConfigModel v5.4 (thêm nodeSpoofSni, autoFailover, enableLanShare, lanShareSocksPort, lanShareHttpPort), XrayNodeFields + XrayNodeInspector (Visual Editor 2 chiều), probeHttp204ViaProxy (POSIX Real Ping cho SOCKS5/HTTP), WidgetStatusSnapshot, ưu tiên Spoof SNI riêng từng node",
+    "PacketTunnel/PacketTunnelProvider.swift, PacketTunnel/Info.plist, PacketTunnel.entitlements - Extension VPN iOS v5.4 build 12, KVO defaultPath, DNS Bootstrap, Auto-Failover Watchdog chạy ngầm tự hot-swap Xray sang node sống nhanh nhất, đồng bộ Widget",
+    "ProxyanWidget/ProxyanWidget.swift, ProxyanWidget/Info.plist, ProxyanWidget.entitlements - Widget màn hình chính iOS 15+ (cỡ Nhỏ & Vừa): hiện trạng thái VPN, cờ/tên node, IP/Quốc gia, tổng dung lượng và nút bấm 1 chạm Bật/Tắt, Nhanh nhất, Bỏ qua VN",
+    "ProxyanClient/ContentView.swift, VPNManager.swift, NetworkChecker.swift, UpdateChecker.swift, QRScannerView.swift - 3 tab iOS v5.4, Visual Node Editor + Spoof SNI riêng từng node, Real Ping HTTP 204 cho cả 8 giao thức, đồng bộ Auto-Failover & Widget",
+    "android/app/build.gradle.kts & AndroidManifest.xml - com.proxyan.client, minSdk 24, target/compileSdk 34, versionName 5.4 versionCode 12, ký proxyan-release.jks, quyền VPN/FGS/Battery/Camera/Boot, ProxyVpnService, ProxyQuickTileService, BootReceiver",
+    "android/app/src/main/java/com/proxyan/client/Models.kt & XrayBridge.kt - ProxyConfigModel v5.4, XrayNodeInspector Kotlin, detectShareableLanIps (quét Hotspot ap0/wlan1/rndis0 & Wi-Fi LAN), computePublicIpv4RoutesExcludingLan, DNS Bootstrap hosts, Hotspot LAN inbounds (lan-socks-in 0.0.0.0:1080 & lan-http-in 0.0.0.0:8080)",
+    "android/app/src/main/java/com/proxyan/client/ProxyVpnService.kt & ProxyQuickTileService.kt - VpnService TUN + loại trừ dải LAN/Hotspot, ConnectivityManager NetworkCallback (Wi-Fi <-> 4G handover + setUnderlyingNetworks + resetConnections), Auto-Failover Watchdog chạy nền, tốc độ ↑↓ trực tiếp trên Notification, Quick Settings Tile",
+    "android/app/src/main/java/com/proxyan/client/MainActivity.kt + HomeTab.kt + RoutingTab.kt + SettingsTab.kt + NetworkChecker.kt - Giao diện 3 tab v5.4: thẻ Trạm phát VPN qua Hotspot/LAN kèm tạo mã QR cho iPhone quét, nút Tắt tối ưu Pin 1 chạm, nút Thêm ô Quick Tile, Visual Node Editor + Spoof SNI riêng từng node, Real Ping HTTP 204 cho cả SOCKS5/HTTP",
+    "ProxyanClient-TrollStore.ipa / .tipa (v5.4 build 12, 24.34 MB) + ProxyanClient-Android.apk (v5.4 versionCode 12, 71.99 MB, arm64-v8a + armeabi-v7a) đã tải về thư mục gốc"
   ],
   "completed_features": [
-    "iOS v5.0-v5.2: Xray-core đa giao thức, Telemetry tách riêng chống lag, KVO chuyển mạng, Bypass VN + AdBlock VN, Clash YAML Multi-Sub, QR ảnh, Magic V2Ray Spoof SNI + FinalMask Fragment, Speedtest, kiểm tra dịch vụ, ghim/dọn node, backup JSON, Shortcuts proxyan://",
-    "iOS v5.2.1: thẻ bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong tab Cài đặt",
-    "Android v5.3 (bản đầu tiên): dựng trọn dự án Kotlin Gradle, VpnService TUN + libXray.aar v26.12.31, đầy đủ tính năng ngang iOS (8 giao thức, Magic V2Ray Spoof SNI & Anti-DPI Fragment, Clash/Sub, QR camera/ảnh, Speedtest, service check, Public IP, backup JSON, shortcuts proxyan://, auto update, Boot on-demand)",
-    "iOS v5.3 (build 11) nâng version đồng bộ; workflow 3 job build song song iOS + Android và gom 1 release duy nhất",
-    "Build v5.3 thành công (run 53122979199, commit b5b8d134): release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3 gồm ProxyanClient-TrollStore.ipa (23.98 MB), .tipa (23.98 MB), ProxyanClient-Android.apk (71.96 MB); đã tải về và kiểm tra (APK: AndroidManifest/classes.dex/resources.arsc + libgojni.so arm64-v8a & armeabi-v7a, có APK Sig Block v2/v3; IPA: version 5.3 build 11, NSExtension + libXray đầy đủ)",
-    "Đồng bộ tài liệu README.md và project_full_history.json lên v5.3 (cả iOS + Android)"
+    "iOS v5.0-v5.2.1: Xray-core đa giao thức, Telemetry tách riêng chống lag, KVO chuyển mạng, Bypass VN + AdBlock VN, Clash YAML Multi-Sub, QR ảnh, Magic V2Ray Spoof SNI + FinalMask Fragment (kèm thẻ nhanh ở Cài đặt), Speedtest, kiểm tra dịch vụ, ghim/dọn node, backup JSON, Shortcuts proxyan://",
+    "v5.3: dựng trọn bản Android Kotlin VpnService TUN + libXray.aar v26.12.31 ngang tính năng iOS và gom chung 1 link GitHub Release",
+    "v5.4 (Mục 1): Trạm phát VPN qua Hotspot / Wi-Fi LAN trên Android (2 trong 1) — mở cổng SOCKS5 :1080 & HTTP :8080 ngay trong Xray inbounds, loại trừ route LAN khỏi TUN, tự quét IP Hotspot/USB/Wi-Fi và tạo mã QR cho iPhone quét nối 1 chạm",
+    "v5.4 (Mục 3): Quick Settings Tile (ProxyQuickTileService) trên thanh trạng thái Android, hiện tốc độ ↑↓ trực tiếp trên thanh thông báo VPN, nút Tắt tối ưu hóa Pin 1 chạm chống Xiaomi/Oppo/Samsung giết ngầm",
+    "v5.4 (Mục 6): Chuyển mạng Wi-Fi <-> 4G/5G mượt trên Android (ConnectivityManager NetworkCallback + setUnderlyingNetworks + resetConnections) kèm DNS Bootstrap phân giải trước IP server domain",
+    "v5.4 (Mục 7): Auto-Failover Watchdog chạy ngầm trên cả iOS (PacketTunnelProvider hot-swap) và Android (ProxyVpnService) — tự chuyển sang máy chủ sống nhanh nhất (ưu tiên node đã Ghim ⭐) khi đứt mạng 3 lần liên tiếp",
+    "v5.4 (Mục 8): Visual Node Editor chỉnh sửa trực tiếp Host/IP, Port, UUID/Password, Transport, TLS/Reality, SNI, WS Host/Path đồng bộ 2 chiều với link gốc + Spoof SNI / Bug Host riêng cho từng máy chủ",
+    "v5.4 (Mục 9): Đo Real Ping (HTTP 204) thực tế xuyên qua cả SOCKS5 (hỗ trợ xác thực RFC 1929) và HTTP bên cạnh các giao thức Xray",
+    "v5.4 (Mục 10): iOS Home Screen Widget (ProxyanWidget Nhỏ & Vừa, nhị phân thuần Swift chỉ 780 KB) hiển thị trạng thái, máy chủ, IP, tổng dung lượng và nút bấm 1 chạm",
+    "Build v5.4 thành công ngay lần đầu (run 53126823591, commit 1bf69d32): release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4 gồm ProxyanClient-TrollStore.ipa (24.34 MB), .tipa (24.34 MB) và ProxyanClient-Android.apk (71.99 MB); đã tải về thư mục gốc và xác minh đầy đủ"
   ],
   "current_task": {
-    "working_on": "Bàn giao bản phát hành hợp nhất v5.3 cho iOS (TrollStore) và Android (APK) từ 1 link duy nhất",
-    "exact_status": "Hoàn tất build & phát hành v5.3 (run 53122979199, commit b5b8d134). Release: https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3. Các file IPA/TIPA/APK đã tải về thư mục gốc và xác minh cấu trúc/chữ ký.",
-    "known_bugs": "Chưa test thực tế trên máy Android thật và iPhone 7 Plus (mới xác minh build + cấu trúc file). Android: TUN dùng libXray Go (xray.tun.fd) cần kiểm thực tế khả năng kết nối socket/dialer protect trên từng ROM (đặc biệt Xiaomi/Oppo pin optimization); APK ký v2/v3 (không v1, phù hợp Android 7.0+). iOS: giữ các giới hạn cũ (Spoof SNI chuẩn Xray, chế độ HTTP không có thống kê tốc độ)."
+    "working_on": "Hoàn tất nâng cấp và phát hành hợp nhất v5.4 cho iOS (TrollStore + Widget) và Android (APK + Hotspot Share + Quick Tile)",
+    "exact_status": "Hoàn tất build & phát hành v5.4 (run 53126823591, commit 1bf69d32). Release: https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4. Đã tải IPA/TIPA/APK v5.4 về thư mục gốc và xác minh cấu trúc nhị phân + chữ ký.",
+    "known_bugs": "Chưa test thực tế trên máy Android thật và iPhone 7 Plus. Cần kiểm thực tế tính năng phát Hotspot :1080/:8080 trên từng hãng máy Android, Quick Settings Tile, Auto-Failover và Widget màn hình chính trên iOS 15.8.8."
   },
   "next_steps": [
-    "Cài ProxyanClient-Android.apk lên điện thoại Android, cấp quyền VPN, test kết nối SOCKS5/HTTP & VLESS/VMess, Spoof SNI + Fragment (Magic Chuẩn / Cắt sâu SNI / Nhẹ)",
-    "Test nhập Clash YAML/Sub tự động 12h, QR camera/ảnh, Speedtest, kiểm tra dịch vụ, sao lưu JSON, phím tắt proxyan:// và cập nhật trong app",
-    "Cài ProxyanClient-TrollStore.tipa v5.3 lên iPhone 7 Plus để đồng bộ version và test lại cùng tính năng",
-    "Nếu có lỗi thực tế: gửi log (tab Cài đặt → Copy nhật ký), sửa rồi chạy scratch/upload_to_github.py (đặt SKIP_CI=1 khi chỉ cập nhật tài liệu/state để tránh build lại)"
+    "Cài ProxyanClient-Android.apk v5.4 lên máy Android (cài đè giữ nguyên dữ liệu nhờ cùng chữ ký proxyan-release.jks), bấm Tắt tối ưu Pin + Thêm ô Bật nhanh, bật VPN + Phát qua Hotspot và mở mã QR",
+    "Cài ProxyanClient-TrollStore.tipa v5.4 lên iPhone 7 Plus qua TrollStore, thêm Widget Proxyan ra màn hình chính, quét mã QR Hotspot từ Android hoặc test node VLESS/VMess kèm Visual Editor, Real Ping HTTP 204 và Auto-Failover",
+    "Nếu muốn nâng cấp thêm (Per-App VPN tách ứng dụng ngân hàng trên Android, bảng dải IP Việt Nam CIDR rút gọn <15 KB cho chế độ Bỏ qua VN, hoặc tách APK nhẹ arm64-v8a ~36 MB) hoặc cần sửa lỗi thực tế: gửi log để làm v5.5"
   ],
-  "coding_rules": "Trả lời bằng tiếng Việt, ngắn gọn. Giữ iOS 15.0/tunnelRemoteAddress 127.0.0.1/entitlements TROLLTROLL + codesign --sign - --generate-entitlement-der; không dùng info:/entitlements: trong project.yml; không link trùng LibXray với HevSocks5Tunnel. Android: namespace com.proxyan.client, minSdk 24, giữ keystore proxyan-release.jks để update cùng chữ ký; không commit libXray.aar (workflow tự tải từ XTLS/libXray v26.12.31); Xray chạy TUN qua biến môi trường xray.tun.fd + registerDialerController để protect socket; khi chỉ đẩy tài liệu/project_state dùng commit [skip ci]. Tăng version đồng bộ project.yml, 2 Info.plist iOS, build.gradle.kts Android và tag v5.3 trong workflow.",
+  "coding_rules": "Trả lời bằng tiếng Việt, ngắn gọn. Giữ iOS 15.0/tunnelRemoteAddress 127.0.0.1/entitlements TROLLTROLL + codesign --sign - --generate-entitlement-der cho cả PacketTunnel.appex, ProxyanWidget.appex và ProxyanClient.app; không dùng info:/entitlements: trong project.yml; không link libXray.a vào ProxyanWidget (giữ Widget <1 MB thuần Swift); không link trùng LibXray xcframework với HevSocks5Tunnel. Android: namespace com.proxyan.client, minSdk 24, giữ keystore proxyan-release.jks; không commit libXray.aar; Xray chạy TUN qua xray.tun.fd + registerDialerController/registerListenerController; khi chỉ đẩy tài liệu/project_state dùng SKIP_CI=1 ([skip ci]). Tăng version đồng bộ project.yml, 3 Info.plist iOS, build.gradle.kts Android và tag trong workflow.",
   "conversation_summary": {
     "user_requests": [
-      "Tạo và nâng cấp app Proxyan Client iOS qua nhiều phiên bản (v2.0 → v5.2.1) kiểu Happ/v2RayTun/Shadowrocket, cài TrollStore",
-      "Bổ sung Spoof SNI & chống phân mảnh DPI giống Magic V2ray, có thẻ bật nhanh ngay trong Cài đặt (v5.2.1)",
-      "Làm bản Android đầy đủ các chức năng tương tự iOS và phát hành cả IPA lẫn APK chung 1 link trên GitHub (v5.3)"
+      "Tạo và nâng cấp app Proxyan Client iOS (v2.0 → v5.2.1) + Spoof SNI & FinalMask Fragment kiểu Magic V2Ray",
+      "Làm bản Android đầy đủ chức năng tương tự iOS và phát hành chung 1 link GitHub (v5.3)",
+      "Nâng cấp v5.4 gồm 7 mục: (1) Trạm phát VPN qua Hotspot/LAN trên Android, (3) Quick Settings Tile + tốc độ trên Notification + Tắt tối ưu Pin, (6) Chuyển mạng Wi-Fi/4G + DNS Bootstrap trên Android, (7) Auto-Failover Watchdog, (8) Visual Node Editor + Spoof SNI riêng từng node, (9) Real Ping HTTP 204 cho cả SOCKS5/HTTP, (10) iOS Home Screen Widget"
     ],
     "assistant_help": [
-      "Dựng và vận hành pipeline GitHub Actions tự build/phát hành iOS TrollStore IPA/TIPA",
-      "Tích hợp Xray-core (libXray) + Tun2SocksKit, giao diện 3 tab, Magic V2Ray Spoof SNI + FinalMask TCP fragment",
-      "Dựng toàn bộ dự án Android Kotlin (13 file Kotlin + resources + Gradle), tích hợp libXray Android AAR, VpnService TUN, giao diện 3 tab đầy đủ tính năng",
-      "Nâng cấp workflow thành 3 job, phát hành hợp nhất v5.3 (run 53122979199) và tải sẵn IPA/TIPA/APK về thư mục gốc"
+      "Nâng cấp đồng bộ cả iOS và Android lên v5.4 (build 12) với đầy đủ 7 hạng mục người dùng chọn",
+      "Tạo Extension ProxyanWidget (iOS 15+ WidgetKit, nhị phân chỉ 780 KB) và ProxyQuickTileService + Hotspot LAN Share kèm tạo mã QR trên Android",
+      "Build thành công cả 3 job trên GitHub Actions ngay lần đầu (run 53126823591), phát hành release v5.4 và tải sẵn IPA/TIPA/APK về thư mục gốc"
     ]
   }
 }

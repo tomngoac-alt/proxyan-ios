@@ -1,6 +1,6 @@
 {
   "title": "Proxyan – Toàn bộ lịch sử dự án (Android → iPhone)",
-  "generated_at": "2027-01-01T17:10+07:00",
+  "generated_at": "2027-01-01T17:48+07:00",
   "owner_goal": "Một hệ thống chia sẻ mạng/VPN: máy Android bật VPN rồi phát lại qua Hotspot dưới dạng proxy (SOCKS5/HTTP) giống Every Proxy; iPhone (TrollStore) và Android (APK) cài app client Proxyan để kết nối vào proxy đó và dùng đầy đủ các node VLESS/VMess/Trojan/SS/HY2/WG như Happ/v2RayTun/Shadowrocket.",
 
   "phase_1_android_app": {
@@ -43,15 +43,15 @@
     "tech": "SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (Xray-core, static libXray.a qua CGoInvoke apiVersion 3), Tun2SocksKit (hev-socks5-tunnel, pin commit 40ec5b39c22d9a8487cf33536ed50e4ac396d266), XcodeGen, GitHub Actions macOS build.",
     "github": {
       "repo": "https://github.com/tomngoac-alt/proxyan-ios",
-      "latest_release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3",
+      "latest_release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4",
       "actions": "https://github.com/tomngoac-alt/proxyan-ios/actions",
       "gh_cli": "C:/Users/APC/.gemini/config/plugins/github/skills/github/scripts/gh.cmd",
-      "upload_script": "C:/Users/APC/.gemini/antigravity/brain/24ff501d-0022-4141-9aa0-445eecbaebc1/scratch/upload_to_github.py"
+      "upload_script": "C:/Users/APC/.gemini/antigravity/brain/836f5a0b-a44a-466a-a7cb-b88c3ef7263e/scratch/upload_to_github.py"
     },
     "ipa_output": [
-      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.ipa (v5.3 build 11, ~23.98 MB)",
-      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.tipa (v5.3 build 11, ~23.98 MB)",
-      "G:/app kết nối proxy iphone/ProxyanClient-Android.apk (v5.3 versionCode 11, ~71.96 MB, arm64-v8a + armeabi-v7a)"
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.ipa (v5.4 build 12, ~24.34 MB, kèm ProxyanWidget)",
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.tipa (v5.4 build 12, ~24.34 MB)",
+      "G:/app kết nối proxy iphone/ProxyanClient-Android.apk (v5.4 versionCode 12, ~71.99 MB, arm64-v8a + armeabi-v7a)"
     ],
     "files": {
       "G:/app kết nối proxy iphone/project.yml": "XcodeGen spec (iOS 15.0, v5.3 build 11, link libXray.a, Tun2SocksKit)",
@@ -79,7 +79,8 @@
       "v5.0: audit toàn bộ – chống DNS loop, IPv6 dual-stack, sửa UDP Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa chống race, ping theo lô, thêm Hysteria2/WireGuard, AdBlock, tìm kiếm/sắp xếp, xác nhận xóa, hạn mức Subscription",
       "v5.1: Bypass VN + Clash YAML Multi-Sub + Network Handover (KVO) + AdBlock VN + QR ảnh + Magic V2Ray Spoof SNI & FinalMask Fragment + Speedtest + kiểm tra dịch vụ + backup JSON + phím tắt proxyan://",
       "v5.2 / v5.2.1: ghim/dọn node, sắp xếp/tìm kiếm nâng cao, thẻ bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong tab Cài đặt, cải thiện ổn định ban đêm",
-      "v5.3: bản phát hành hợp nhất iOS (build 11) + Android APK (Kotlin + VpnService TUN + libXray.aar v26.12.31) trong 1 release duy nhất"
+      "v5.3: bản phát hành hợp nhất iOS (build 11) + Android APK (Kotlin + VpnService TUN + libXray.aar v26.12.31) trong 1 release duy nhất",
+      "v5.4: Trạm phát VPN qua Hotspot/LAN trên Android (SOCKS5 :1080 + HTTP :8080 + QR), Quick Settings Tile + tốc độ trên Notification + Tắt tối ưu Pin 1 chạm, Chuyển mạng Wi-Fi/4G + DNS Bootstrap Android, Auto-Failover Watchdog chạy ngầm, Visual Node Editor 2 chiều + Spoof SNI riêng từng node, Real Ping HTTP 204 cho cả SOCKS5/HTTP, iOS Home Screen Widget (Nhỏ & Vừa)"
     ],
     "build_errors_fixed": [
       "macos-14-arm64 runner không hỗ trợ → dùng macos-latest",
@@ -99,9 +100,9 @@
   ],
 
   "current_status": {
-    "done": "v5.3 build thành công (run 53122979199, commit b5b8d134); release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3 gồm ProxyanClient-TrollStore.ipa, .tipa và ProxyanClient-Android.apk đã tải về thư mục gốc và kiểm tra cấu trúc/chữ ký.",
-    "not_yet_verified": "Chưa test thực tế trên điện thoại Android thật và iPhone 7 Plus (mới xác minh build + cấu trúc file).",
-    "known_limits": "Android: TUN dùng libXray Go (xray.tun.fd) + dialer protect cần kiểm thực tế trên từng ROM (Xiaomi/Oppo pin optimization). iOS: chế độ HTTP không có thống kê tốc độ."
+    "done": "v5.4 build thành công ngay lần đầu (run 53126823591, commit 1bf69d32); release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4 gồm ProxyanClient-TrollStore.ipa, .tipa và ProxyanClient-Android.apk đã tải về thư mục gốc và kiểm tra cấu trúc/chữ ký.",
+    "not_yet_verified": "Chưa test thực tế bản v5.4 trên điện thoại Android thật và iPhone 7 Plus.",
+    "known_limits": "Chế độ HTTP hệ thống trên iOS không có số liệu tốc độ realtime; chưa có Per-App VPN trên Android và CIDR IP Việt Nam (có thể làm ở v5.5 nếu cần)."
   },
 
   "next_steps": [
