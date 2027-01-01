@@ -29,8 +29,6 @@ targets:
       - path: Shared
     info:
       path: ProxyanClient/Info.plist
-    entitlements:
-      path: ProxyanClient/ProxyanClient.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.proxyan.client
@@ -53,8 +51,6 @@ targets:
       - path: Shared
     info:
       path: PacketTunnel/Info.plist
-    entitlements:
-      path: PacketTunnel/PacketTunnel.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.proxyan.client.PacketTunnel
