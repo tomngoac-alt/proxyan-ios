@@ -60,7 +60,7 @@ object QrHelper {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        var bmp: Bitmap? = try {
+        var bmp: Bitmap = try {
             resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         } catch (_: Throwable) {
             null

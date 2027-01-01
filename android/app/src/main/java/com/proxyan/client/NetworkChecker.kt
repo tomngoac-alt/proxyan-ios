@@ -291,10 +291,11 @@ object NetworkChecker {
                 var results = if (text != null) parseSubscriptionText(text, subscriptionId, finalName) else emptyList()
                 if (results.isEmpty()) {
                     val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.3")
-                    if (second.first != null) {
-                        text = second.first
+                    val secondText = second.first
+                    if (secondText != null) {
+                        text = secondText
                         quota = second.second ?: quota
-                        results = parseSubscriptionText(text, subscriptionId, finalName)
+                        results = parseSubscriptionText(secondText, subscriptionId, finalName)
                     }
                 }
                 if (results.isEmpty()) {
