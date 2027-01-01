@@ -75,7 +75,14 @@ object XrayBridge {
         "domain:shopeemobile.com",
         "domain:tikicdn.com",
         "domain:xanhsm.com",
-        "domain:ahamove.com"
+        "domain:ahamove.com",
+        "domain:vingroup.net",
+        "domain:vinfastauto.com",
+        "domain:vietjetair.com",
+        "domain:vietnamairlines.com",
+        "domain:garenanow.com",
+        "domain:vnggames.com",
+        "domain:zingplay.com"
     )
 
     const val iosAndroidUpdateBlockDomains =
@@ -169,15 +176,92 @@ object XrayBridge {
         return s.trim(' ', '[', ']')
     }
 
-    private fun normalizeDomainRuleList(rawItems: List<String>): List<String> {
-        val out = mutableListOf<String>()
-        for (raw in rawItems) {
-            val cleaned = cleanDomainInput(raw)
-            if (cleaned.isEmpty()) continue
-            val rule = "domain:$cleaned"
-            if (!out.contains(rule)) out.add(rule)
+    private fun isValidIpOrCidr(raw: String): String? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        val parts = s.split("/")
+        if (parts.size == 1) {
+            val clean = parts[0].trim('[', ']', ' ')
+            return if (NetworkDiagnostics.isRawIPAddress(clean)) clean else null
+        } else if (parts.size == 2) {
+            val ipPart = parts[0].trim('[', ']', ' ')
+            val prefix = parts[1].trim().toIntOrNull() ?: return null
+            if (!NetworkDiagnostics.isRawIPAddress(ipPart)) return null
+            val maxP = if (ipPart.contains(":")) 128 else 32
+            if (prefix !in 0..maxP) return null
+            return "$ipPart/$prefix"
         }
-        return out
+        return null
+    }
+
+    fun parseSmartRoutingTargets(rawItems: List<String>): Pair<List<String>, List<String>> {
+        val domains = mutableListOf<String>()
+        val ips = mutableListOf<String>()
+        for (raw in rawItems) {
+            val t = raw.trim()
+            if (t.isEmpty()) continue
+            val lower = t.lowercase(Locale.US)
+            if (lower.startsWith("ip:")) {
+                val ipCidr = isValidIpOrCidr(t.substring(3))
+                if (ipCidr != null && !ips.contains(ipCidr)) ips.add(ipCidr)
+                continue
+            }
+            val directIp = isValidIpOrCidr(t)
+            if (directIp != null) {
+                if (!ips.contains(directIp)) ips.add(directIp)
+                continue
+            }
+            if (lower.startsWith("keyword:")) {
+                val kw = lower.substring("keyword:".length).trim()
+                if (kw.isNotEmpty()) {
+                    val r = "keyword:$kw"
+                    if (!domains.contains(r)) domains.add(r)
+                }
+                continue
+            }
+            if (lower.startsWith("full:")) {
+                val d = cleanDomainInput(lower.substring("full:".length))
+                if (d.isNotEmpty()) {
+                    val r = "full:$d"
+                    if (!domains.contains(r)) domains.add(r)
+                }
+                continue
+            }
+            if (lower.startsWith("regexp:")) {
+                val rx = t.substring("regexp:".length).trim()
+                if (rx.isNotEmpty()) {
+                    val r = "regexp:$rx"
+                    if (!domains.contains(r)) domains.add(r)
+                }
+                continue
+            }
+            if (lower.startsWith("domain:")) {
+                val d = cleanDomainInput(lower.substring("domain:".length))
+                if (d.isNotEmpty()) {
+                    val r = "domain:$d"
+                    if (!domains.contains(r)) domains.add(r)
+                }
+                continue
+            }
+            if (lower.startsWith("*") && lower.endsWith("*") && lower.length >= 3) {
+                val kw = lower.substring(1, lower.length - 1).trim()
+                if (kw.isNotEmpty()) {
+                    val r = "keyword:$kw"
+                    if (!domains.contains(r)) domains.add(r)
+                }
+                continue
+            }
+            val cleaned = cleanDomainInput(t)
+            if (cleaned.isEmpty()) continue
+            val maybeIp = isValidIpOrCidr(cleaned)
+            if (maybeIp != null) {
+                if (!ips.contains(maybeIp)) ips.add(maybeIp)
+            } else {
+                val rule = "domain:$cleaned"
+                if (!domains.contains(rule)) domains.add(rule)
+            }
+        }
+        return domains to ips
     }
 
     private fun splitDomainInput(raw: String): List<String> {
@@ -556,7 +640,39 @@ object XrayBridge {
             }
         }
 
-        // 5. TCP keepalive tuning
+        // 5. FinalMask UDP Noise (v5.5 — anti-DPI for QUIC / Hysteria2 / WireGuard / UDP)
+        if (cfg.enableUdpNoise) {
+            val existingUdpMasks = streamSettings.optJSONObject("finalmask")?.optJSONArray("udp")
+            var alreadyHasNoise = false
+            if (existingUdpMasks != null) {
+                for (i in 0 until existingUdpMasks.length()) {
+                    val m = existingUdpMasks.optJSONObject(i) ?: continue
+                    if (m.optString("type", "") == "noise") {
+                        alreadyHasNoise = true
+                        break
+                    }
+                }
+            }
+            if (!alreadyHasNoise) {
+                val cleanRand = parseFragmentRangeArray(cfg.udpNoiseLength, "16-64", true).firstOrNull() ?: "16-64"
+                val noiseArr = JSONArray().put(JSONObject().apply {
+                    put("rand", cleanRand)
+                    put("randRange", "0-255")
+                    put("delay", "5-15")
+                    put("type", "array")
+                })
+                val udpMasks = JSONArray().put(JSONObject().apply {
+                    put("type", "noise")
+                    put("settings", JSONObject().apply {
+                        put("reset", "30-60")
+                        put("noise", noiseArr)
+                    })
+                })
+                mergeFinalMask(streamSettings, JSONObject().put("udp", udpMasks))
+            }
+        }
+
+        // 6. TCP keepalive tuning
         val sockopt = streamSettings.optJSONObject("sockopt")?.let { deepCopy(it) } ?: JSONObject()
         sockopt.put("tcpNoDelay", true)
         sockopt.put("tcpKeepAliveIdle", 45)
@@ -564,6 +680,28 @@ object XrayBridge {
         streamSettings.put("sockopt", sockopt)
 
         proxyOutbound.put("streamSettings", streamSettings)
+
+        // 7. Multiplex (mux.cool + XUDP Full-Cone NAT, safe with VLESS Vision)
+        if (cfg.enableMux) {
+            val muxProtos = setOf("vless", "vmess", "trojan", "shadowsocks")
+            val muxSkipNets = setOf("xhttp", "splithttp", "quic")
+            if (muxProtos.contains(proto) && !muxSkipNets.contains(network)) {
+                val safeConc = cfg.muxConcurrency.coerceIn(1, 32)
+                var hasVisionFlow = false
+                val flowStr = proxyOutbound.optJSONObject("settings")
+                    ?.optJSONArray("vnext")?.optJSONObject(0)
+                    ?.optJSONArray("users")?.optJSONObject(0)
+                    ?.optString("flow", "")?.trim() ?: ""
+                if (flowStr.isNotEmpty()) hasVisionFlow = true
+
+                proxyOutbound.put("mux", JSONObject().apply {
+                    put("enabled", true)
+                    put("concurrency", if (hasVisionFlow) -1 else safeConc)
+                    put("xudpConcurrency", safeConc)
+                    put("xudpProxyUDP443", "allow")
+                })
+            }
+        }
     }
 
     private fun buildDirectSocksOrHttpOutbound(cfg: ProxyConfigModel): JSONObject {
@@ -718,8 +856,8 @@ object XrayBridge {
 
         val rules = JSONArray()
 
-        val combinedBlocked = mutableListOf<String>()
-        combinedBlocked.addAll(normalizeDomainRuleList(splitDomainInput(cfg.blockedDomains)))
+        val (blockedDoms, blockedIps) = parseSmartRoutingTargets(splitDomainInput(cfg.blockedDomains))
+        val combinedBlocked = blockedDoms.toMutableList()
         if (cfg.blockAds) {
             for (adRule in adDomainBlocklist) {
                 if (!combinedBlocked.contains(adRule)) combinedBlocked.add(adRule)
@@ -732,18 +870,38 @@ object XrayBridge {
                 put("outboundTag", "block")
             })
         }
+        if (blockedIps.isNotEmpty()) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("ip", toJsonArray(blockedIps))
+                put("outboundTag", "block")
+            })
+        }
 
+        val (customBypassDoms, customBypassIps) = parseSmartRoutingTargets(splitDomainInput(cfg.bypassDomains))
         val bypassRules = mutableListOf<String>()
         if (cfg.routingMode == RoutingMode.BYPASS_VN) {
             bypassRules.addAll(vnDirectDomainRules)
         }
-        for (r in normalizeDomainRuleList(splitDomainInput(cfg.bypassDomains))) {
+        for (r in customBypassDoms) {
             if (!bypassRules.contains(r)) bypassRules.add(r)
         }
         if (bypassRules.isNotEmpty()) {
             rules.put(JSONObject().apply {
                 put("type", "field")
                 put("domain", toJsonArray(bypassRules))
+                put("outboundTag", "direct")
+            })
+        }
+
+        val directIpRules = customBypassIps.toMutableList()
+        if (cfg.routingMode == RoutingMode.BYPASS_VN) {
+            directIpRules.addAll(VnCidrRules.ipv4Cidrs)
+        }
+        if (directIpRules.isNotEmpty()) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("ip", toJsonArray(directIpRules))
                 put("outboundTag", "direct")
             })
         }

@@ -122,6 +122,21 @@ fun MainActivity.buildHomeTab(): View {
     if (config.enableTlsFragment && config.protocolType.usesXrayCore) {
         dpiTags.add("Frag:${config.fragmentPackets} (${config.fragmentLength})")
     }
+    if (config.enableMux) {
+        dpiTags.add("Mux:${config.muxConcurrency}")
+    }
+    if (config.enableUdpNoise) {
+        dpiTags.add("UDPNoise")
+    }
+    if (config.smartAutoVpnMode != SmartAutoVpnMode.OFF) {
+        dpiTags.add(
+            when (config.smartAutoVpnMode) {
+                SmartAutoVpnMode.CELLULAR_ONLY -> "SmartAuto:4G"
+                SmartAutoVpnMode.EXCEPT_TRUSTED_WIFI -> "SmartAuto:Wi-Fi tin cậy"
+                else -> ""
+            }
+        )
+    }
     if (config.autoFailover) {
         dpiTags.add("Auto-Failover")
     }
@@ -166,15 +181,40 @@ fun MainActivity.buildHomeTab(): View {
     updateInfo?.let { info ->
         val upCard = Ui.card(ctx, 12)
         upCard.addView(Ui.text(ctx, "✨ Có bản cập nhật mới v${info.version}", 13f, AppColors.TEXT_MAIN, bold = true))
+        val upPb = android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progressTintList = android.content.res.ColorStateList.valueOf(AppColors.EMERALD)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 10)).apply {
+                topMargin = Ui.dp(ctx, 6)
+            }
+            visibility = if (isDownloadingUpdate) View.VISIBLE else View.GONE
+        }
+        upCard.addView(upPb)
+        val upProgressTv = Ui.text(ctx, updateDownloadBytesText, 11f, AppColors.CYAN, mono = true).apply {
+            setPadding(0, Ui.dp(ctx, 4), 0, 0)
+            visibility = if (isDownloadingUpdate || updateDownloadBytesText.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+        upCard.addView(upProgressTv)
         val upRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
-        Ui.addRowItem(upRow, Ui.actionButton(ctx, "⬇ Tải APK", AppColors.EMERALD, heightDp = 34, textSizeSp = 12f) {
+        val dlBtn = Ui.actionButton(ctx, "⬇ Tải & Cài APK", AppColors.EMERALD, heightDp = 34, textSizeSp = 12f) {
             openUpdateDownload()
-        }, 1f)
+        }
+        Ui.addRowItem(upRow, dlBtn, 1f)
         Ui.addRowItem(upRow, Ui.actionButton(ctx, "GitHub", AppColors.BLUE, heightDp = 34, textSizeSp = 12f) {
             openReleasePage()
         }, 0.55f, 8)
         upCard.addView(upRow)
         root.addView(upCard)
+        fun refreshUpdateBanner() {
+            upPb.visibility = if (isDownloadingUpdate) View.VISIBLE else View.GONE
+            upPb.progress = (updateDownloadProgress.coerceIn(0.0, 1.0) * 1000).toInt()
+            upProgressTv.visibility = if (isDownloadingUpdate || updateDownloadBytesText.isNotEmpty()) View.VISIBLE else View.GONE
+            upProgressTv.text = if (updateActionMessage.isNotEmpty()) "${updateActionMessage}${if (isDownloadingUpdate && updateDownloadBytesText.isNotEmpty()) " • $updateDownloadBytesText" else ""}" else updateDownloadBytesText
+            dlBtn.text = if (isDownloadingUpdate) "■ Hủy tải" else "⬇ Tải & Cài APK"
+            dlBtn.background = Ui.roundedBg(ctx, if (isDownloadingUpdate) AppColors.RED else AppColors.EMERALD, 9)
+        }
+        refreshUpdateBanner()
+        liveUpdaters.add { refreshUpdateBanner() }
     }
 
     // ==================== PUBLIC IP CARD ====================

@@ -28,9 +28,12 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -77,12 +80,26 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "5.4"
+    var currentVersion = "5.5"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""
     var updateActionMessage = ""
     var isCheckingUpdate = false
+    var isDownloadingUpdate = false
+    var updateDownloadProgress = 0.0
+    var updateDownloadBytesText = ""
+    private var updateDownloadConn: HttpURLConnection? = null
+    @Volatile private var updateDownloadCancelled = false
+    private var pendingInstallApkFile: File? = null
+
+    var isScanningBugHosts = false
+    var isScanningCleanIps = false
+    var bugHostResults: List<ScanCandidateItem> = emptyList()
+    var cleanIpResults: List<ScanCandidateItem> = emptyList()
+
+    var isCheckingDnsUdp = false
+    var dnsUdpResult: DnsUdpCheckSummary? = null
 
     var logsText = "Chưa có nhật ký kết nối."
 
@@ -213,11 +230,20 @@ class MainActivity : AppCompatActivity() {
         } else {
             refreshLiveLabels()
         }
+        val pending = pendingInstallApkFile
+        if (pending != null && pending.exists() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingInstallApkFile = null
+            updateActionMessage = "Đang mở trình cài đặt bản mới..."
+            refreshLiveLabels()
+            launchApkInstaller(pending)
+        }
     }
 
     override fun onDestroy() {
         VpnManager.removeListener(vpnListener)
         try { speedTester?.cancel() } catch (_: Throwable) {}
+        cancelUpdateDownload()
         super.onDestroy()
     }
 
@@ -345,6 +371,7 @@ class MainActivity : AppCompatActivity() {
     fun requestConnect() {
         if (VpnManager.status == VpnStatus.CONNECTING) return
         if (VpnManager.status == VpnStatus.CONNECTED) return
+        SmartAutoVpnWatcher.markManualUserAction()
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
             vpnPermissionLauncher.launch(prepare)
@@ -369,6 +396,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun requestDisconnect() {
+        SmartAutoVpnWatcher.markManualUserAction()
         ProxyVpnService.stop(this)
     }
 
@@ -516,6 +544,12 @@ class MainActivity : AppCompatActivity() {
         next.enableLanShare = from.enableLanShare
         next.lanShareSocksPort = from.lanShareSocksPort
         next.lanShareHttpPort = from.lanShareHttpPort
+        next.enableMux = from.enableMux
+        next.muxConcurrency = from.muxConcurrency
+        next.enableUdpNoise = from.enableUdpNoise
+        next.udpNoiseLength = from.udpNoiseLength
+        next.smartAutoVpnMode = from.smartAutoVpnMode
+        next.trustedWifiSsids = from.trustedWifiSsids
         return next
     }
 
@@ -1042,6 +1076,125 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun runDnsAndUdpCheck() {
+        if (isCheckingDnsUdp) return
+        isCheckingDnsUdp = true
+        refreshLiveLabels()
+        NetworkChecker.checkDnsLeakAndUdp(
+            isVpnConnected = VpnManager.status == VpnStatus.CONNECTED,
+            routingMode = config.routingMode
+        ) { summary ->
+            dnsUdpResult = summary
+            isCheckingDnsUdp = false
+            refreshLiveLabels()
+        }
+    }
+
+    fun runBugHostScan() {
+        if (isScanningBugHosts) return
+        isScanningBugHosts = true
+        refreshLiveLabels()
+        NetworkChecker.scanBugHosts { list ->
+            bugHostResults = list
+            isScanningBugHosts = false
+            if (list.isEmpty()) toast("Không tìm thấy Bug Host :443 nào thông (thử lại trên 4G)")
+            refreshLiveLabels()
+        }
+    }
+
+    fun runCleanIpScan() {
+        if (isScanningCleanIps) return
+        isScanningCleanIps = true
+        refreshLiveLabels()
+        NetworkChecker.scanCloudflareCleanIps { list ->
+            cleanIpResults = list
+            isScanningCleanIps = false
+            if (list.isEmpty()) toast("Không tìm thấy IP sạch Cloudflare :443 nào thông")
+            refreshLiveLabels()
+        }
+    }
+
+    fun applyBugHostAsSpoofSni(domain: String) {
+        val cleanSni = XrayBridge.cleanDomainInput(domain)
+        if (cleanSni.isEmpty()) return
+        config.enableSpoofSni = true
+        config.spoofSni = cleanSni
+        SharedStore.saveConfig(config)
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+        VpnManager.infoBanner = "🛡 Đã đặt Spoof SNI chung: $cleanSni"
+        refreshLiveLabels()
+    }
+
+    fun applyBugHostToActiveNode(domain: String) {
+        val cleanSni = XrayBridge.cleanDomainInput(domain)
+        if (cleanSni.isEmpty()) return
+        val idx = profiles.indexOfFirst { isProfileSelected(it) }
+        if (idx >= 0) {
+            profiles[idx].config.nodeSpoofSni = cleanSni
+            SharedStore.saveProfiles(profiles)
+            config.nodeSpoofSni = cleanSni
+            SharedStore.saveConfig(config)
+            if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+            VpnManager.infoBanner = "🛡 Đã gắn Spoof SNI riêng \"$cleanSni\" cho ${profiles[idx].name}"
+        } else {
+            config.enableSpoofSni = true
+            config.spoofSni = cleanSni
+            SharedStore.saveConfig(config)
+            if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+            VpnManager.infoBanner = "🛡 Đã áp Spoof SNI \"$cleanSni\""
+        }
+        refreshLiveLabels()
+    }
+
+    fun applyCleanIpToActiveNode(cleanIp: String) {
+        val targetIp = cleanIp.trim()
+        if (targetIp.isEmpty()) return
+        val idx = profiles.indexOfFirst { isProfileSelected(it) }
+        if (idx < 0) {
+            VpnManager.lastError = "Hãy chọn 1 máy chủ Xray (WS/TLS/HTTPUpgrade/XHTTP) ở Trang chủ trước khi áp IP sạch."
+            rebuildCurrentTab()
+            return
+        }
+        val targetProf = profiles[idx]
+        if (!targetProf.config.protocolType.usesXrayCore) {
+            VpnManager.lastError = "Máy chủ đang chọn là ${targetProf.config.protocolType.badge} — chỉ áp dụng đổi IP sạch Cloudflare cho các node Xray."
+            rebuildCurrentTab()
+            return
+        }
+        val fields = XrayNodeInspector.parse(targetProf.config.rawUri, targetProf.config.protocolType)
+        if (fields == null) {
+            VpnManager.lastError = "Không đọc được link Xray của ${targetProf.name} để đổi IP."
+            rebuildCurrentTab()
+            return
+        }
+        val oldHost = fields.host
+        if (!NetworkDiagnostics.isRawIPAddress(oldHost) && oldHost.isNotEmpty()) {
+            if (fields.sni.isEmpty() && (fields.security == "tls" || fields.security == "reality")) {
+                fields.sni = oldHost
+            }
+            if (fields.wsHost.isEmpty() && fields.network != "tcp") {
+                fields.wsHost = oldHost
+            }
+        }
+        fields.host = targetIp
+        val rebuilt = XrayNodeInspector.buildUri(fields, targetProf.name)
+        if (rebuilt == null) {
+            VpnManager.lastError = "Không thể cập nhật link Xray cho ${targetProf.name}."
+            rebuildCurrentTab()
+            return
+        }
+        profiles[idx].config.rawUri = rebuilt
+        profiles[idx].config.host = targetIp
+        SharedStore.saveProfiles(profiles)
+        config = mergingUserRules(profiles[idx].config, config)
+        SharedStore.saveConfig(config)
+        profilePings.remove(targetProf.id)
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+        VpnManager.lastError = null
+        VpnManager.infoBanner = "🌐 Đã đổi IP node ${targetProf.name} → $targetIp"
+        rebuildCurrentTab()
+    }
+
     // MARK: - Update checker
 
     fun checkForUpdates(silent: Boolean = false) {
@@ -1074,7 +1227,8 @@ class MainActivity : AppCompatActivity() {
                 val notes = json.optString("body", "")
                 val remoteVer = tag.lowercase(Locale.US).replace("v", "").substringBefore("-")
                 var ipaUrl = htmlUrl
-                var apkUrl: String? = null
+                var universalApkUrl: String? = null
+                var arm64ApkUrl: String? = null
                 val assets = json.optJSONArray("assets")
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
@@ -1082,9 +1236,13 @@ class MainActivity : AppCompatActivity() {
                         val name = a.optString("name", "").lowercase(Locale.US)
                         val dl = a.optString("browser_download_url", "")
                         if (name.endsWith(".ipa")) ipaUrl = dl
-                        if (name.endsWith(".apk")) apkUrl = dl
+                        if (name.endsWith(".apk")) {
+                            if (name.contains("arm64") || name.contains("v8a")) arm64ApkUrl = dl else universalApkUrl = dl
+                        }
                     }
                 }
+                val prefersArm64 = Build.SUPPORTED_ABIS.any { it.equals("arm64-v8a", ignoreCase = true) }
+                val apkUrl = if (prefersArm64 && !arm64ApkUrl.isNullOrEmpty()) arm64ApkUrl else (universalApkUrl ?: arm64ApkUrl)
                 runOnUiThread {
                     isCheckingUpdate = false
                     if (isVersionNewer(remoteVer, currentVersion)) {
@@ -1122,15 +1280,118 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
+    fun cancelUpdateDownload() {
+        if (!isDownloadingUpdate) return
+        updateDownloadCancelled = true
+        try { updateDownloadConn?.disconnect() } catch (_: Throwable) {}
+    }
+
     fun openUpdateDownload() {
         val info = updateInfo ?: return
-        val target = info.apkDownloadUrl ?: info.releasePageUrl
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
-            updateActionMessage = "Đang mở trình duyệt để tải APK..."
+        if (isDownloadingUpdate) {
+            cancelUpdateDownload()
+            return
+        }
+        val urlStr = info.apkDownloadUrl
+        if (urlStr.isNullOrBlank()) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releasePageUrl))) } catch (t: Throwable) {
+                toast("Không mở được trình duyệt: ${t.localizedMessage}")
+            }
+            return
+        }
+        isDownloadingUpdate = true
+        updateDownloadProgress = 0.0
+        updateDownloadBytesText = "0%"
+        updateActionMessage = "Đang tải bản v${info.version}..."
+        updateDownloadCancelled = false
+        refreshLiveLabels()
+        val appContext = applicationContext
+        Thread {
+            var conn: HttpURLConnection? = null
+            val dir = File(appContext.cacheDir, "update").apply { mkdirs() }
+            val apkFile = File(dir, "ProxyanClient-update.apk")
+            try {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                    setRequestProperty("User-Agent", "Proxyan-Android/$currentVersion")
+                }
+                updateDownloadConn = conn
+                val code = conn.responseCode
+                if (code !in 200..299) throw IllegalStateException("HTTP $code")
+                val total = conn.contentLengthLong.takeIf { it > 0 } ?: 0L
+                var downloaded = 0L
+                var lastReportMs = 0L
+                conn.inputStream.use { inp ->
+                    FileOutputStream(apkFile).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            if (updateDownloadCancelled) throw InterruptedException("Đã hủy tải")
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 220 || (total > 0 && downloaded >= total)) {
+                                lastReportMs = now
+                                val prog = if (total > 0) (downloaded.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) else 0.0
+                                updateDownloadProgress = prog
+                                updateDownloadBytesText = if (total > 0) {
+                                    "${(prog * 100).toInt()}% (${SharedStore.formatBytes(downloaded)} / ${SharedStore.formatBytes(total)})"
+                                } else {
+                                    SharedStore.formatBytes(downloaded)
+                                }
+                                runOnUiThread { refreshLiveLabels() }
+                            }
+                        }
+                    }
+                }
+                if (apkFile.length() < 1_000_000L) throw IllegalStateException("File APK tải về không hợp lệ")
+                runOnUiThread {
+                    isDownloadingUpdate = false
+                    updateDownloadProgress = 1.0
+                    updateDownloadBytesText = "100%"
+                    updateActionMessage = "✓ Đã tải xong APK v${info.version} — đang mở trình cài đặt..."
+                    refreshLiveLabels()
+                    launchApkInstaller(apkFile)
+                }
+            } catch (t: Throwable) {
+                runOnUiThread {
+                    isDownloadingUpdate = false
+                    updateActionMessage = if (updateDownloadCancelled) "Đã hủy tải APK." else "Lỗi tải APK: ${t.localizedMessage}"
+                    refreshLiveLabels()
+                }
+            } finally {
+                updateDownloadConn = null
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }.start()
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApkFile = apkFile
+            updateActionMessage = "Hãy bật \"Cài đặt ứng dụng không rõ nguồn gốc\" cho Proxyan rồi quay lại app để cài đặt."
             refreshLiveLabels()
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (t: Throwable) {
+                toast("Không mở được cài đặt quyền cài APK: ${t.localizedMessage}")
+            }
+            return
+        }
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
         } catch (t: Throwable) {
-            toast("Không mở được trình duyệt: ${t.localizedMessage}")
+            updateActionMessage = "Không mở được trình cài đặt: ${t.localizedMessage}"
+            refreshLiveLabels()
         }
     }
 

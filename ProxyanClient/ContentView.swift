@@ -78,6 +78,12 @@ private func mergingUserRules(into target: ProxyConfigModel, from current: Proxy
     next.enableLanShare = current.enableLanShare
     next.lanShareSocksPort = current.lanShareSocksPort
     next.lanShareHttpPort = current.lanShareHttpPort
+    next.enableMux = current.enableMux
+    next.muxConcurrency = current.muxConcurrency
+    next.enableUdpNoise = current.enableUdpNoise
+    next.udpNoiseLength = current.udpNoiseLength
+    next.smartAutoVpnMode = current.smartAutoVpnMode
+    next.trustedWifiSsids = current.trustedWifiSsids
     return next
 }
 
@@ -241,6 +247,12 @@ struct ContentView: View {
                 onApplyNow: {
                     vpn.switchAndReconnect(config: config)
                     vpn.infoBanner = "↻ Đang kết nối lại để áp dụng cấu hình mới..."
+                },
+                onApplyNodeBugHost: { bugHost in
+                    applyBugHostToActiveNode(bugHost)
+                },
+                onApplyCleanIp: { cleanIp in
+                    applyCleanIpToActiveNode(cleanIp)
                 }
             )
             .tabItem {
@@ -516,6 +528,70 @@ struct ContentView: View {
         let name = profiles[idx].name
         SharedStore.saveProfiles(profiles)
         vpn.infoBanner = pinnedNow ? "⭐ Đã ghim \(name) lên đầu danh sách" : "Đã bỏ ghim \(name)"
+    }
+
+    private func applyBugHostToActiveNode(_ bugHost: String) {
+        let cleanSni = XrayBridge.cleanDomainInput(bugHost)
+        guard !cleanSni.isEmpty else { return }
+        if let idx = profiles.firstIndex(where: { isActiveConfig($0.config, config) }) {
+            profiles[idx].config.nodeSpoofSni = cleanSni
+            SharedStore.saveProfiles(profiles)
+            config.nodeSpoofSni = cleanSni
+            SharedStore.saveConfig(config)
+            SharedStore.syncWidgetState(config: config)
+            reloadProxyanWidgets()
+            if vpn.status == .connected || vpn.status == .connecting {
+                vpn.switchAndReconnect(config: config)
+            }
+            vpn.infoBanner = "🛡 Đã gắn Spoof SNI riêng \"\(cleanSni)\" cho \(profiles[idx].name)"
+        } else {
+            config.enableSpoofSni = true
+            config.spoofSni = cleanSni
+            SharedStore.saveConfig(config)
+            if vpn.status == .connected || vpn.status == .connecting {
+                vpn.switchAndReconnect(config: config)
+            }
+            vpn.infoBanner = "🛡 Đã áp Spoof SNI \"\(cleanSni)\""
+        }
+    }
+
+    private func applyCleanIpToActiveNode(_ cleanIp: String) {
+        guard let idx = profiles.firstIndex(where: { isActiveConfig($0.config, config) }) else {
+            vpn.errorMessage = "Hãy chọn 1 máy chủ Xray (WS/TLS/HTTPUpgrade/XHTTP) ở Trang chủ trước khi áp IP sạch."
+            return
+        }
+        let targetProf = profiles[idx]
+        guard targetProf.config.protocolType.usesXrayCore,
+              var fields = XrayNodeInspector.parse(uri: targetProf.config.rawUri, fallbackProto: targetProf.config.protocolType) else {
+            vpn.errorMessage = "Máy chủ đang chọn là \(targetProf.config.protocolType.badge) — chỉ áp dụng đổi IP sạch Cloudflare cho các node Xray."
+            return
+        }
+        let oldHost = fields.host
+        if !NetworkDiagnostics.isRawIPAddress(oldHost) && !oldHost.isEmpty {
+            if fields.sni.isEmpty && (fields.security == "tls" || fields.security == "reality") {
+                fields.sni = oldHost
+            }
+            if fields.wsHost.isEmpty && fields.network != "tcp" {
+                fields.wsHost = oldHost
+            }
+        }
+        fields.host = cleanIp
+        guard let rebuilt = XrayNodeInspector.buildUri(from: fields, customRemark: targetProf.name) else {
+            vpn.errorMessage = "Không thể cập nhật link Xray cho máy chủ \(targetProf.name)."
+            return
+        }
+        profiles[idx].config.rawUri = rebuilt
+        profiles[idx].config.host = cleanIp
+        SharedStore.saveProfiles(profiles)
+        config = mergingUserRules(into: profiles[idx].config, from: config)
+        SharedStore.saveConfig(config)
+        SharedStore.syncWidgetState(config: config)
+        reloadProxyanWidgets()
+        vpn.profilePings.removeValue(forKey: targetProf.id)
+        if vpn.status == .connected || vpn.status == .connecting {
+            vpn.switchAndReconnect(config: config)
+        }
+        vpn.infoBanner = "⚡ Đã đổi IP máy chủ \(targetProf.name) → \(cleanIp) (giữ nguyên SNI/Host gốc)"
     }
 
     private func performCleanDeadNodes() {
@@ -1108,7 +1184,7 @@ private struct HomeTabView: View {
                     }
                     powerAndStatsCard
                     PublicIpBar(vpn: vpn)
-                    SpeedAndServiceTestCard(vpn: vpn)
+                    SpeedAndServiceTestCard(vpn: vpn, routingMode: config.routingMode)
                     serverListCard
                 }
                 .padding(14)
@@ -1364,16 +1440,17 @@ private struct HomeTabView: View {
 
 private struct SpeedAndServiceTestCard: View {
     @ObservedObject var vpn: VPNManager
+    let routingMode: RoutingMode
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button(action: { vpn.toggleSpeedtest() }) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: vpn.isRunningSpeedtest ? "stop.circle.fill" : "speedometer")
-                            .font(.system(size: 13, weight: .bold))
-                        Text(vpn.isRunningSpeedtest ? "Dừng đo" : "Đo tốc độ")
                             .font(.system(size: 12, weight: .bold))
+                        Text(vpn.isRunningSpeedtest ? "Dừng" : "Tốc độ")
+                            .font(.system(size: 11, weight: .bold))
                     }
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
@@ -1383,11 +1460,11 @@ private struct SpeedAndServiceTestCard: View {
                 }
 
                 Button(action: { vpn.runServiceUnlockCheck() }) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "globe")
-                            .font(.system(size: 13, weight: .bold))
-                        Text(vpn.isCheckingServices ? "Đang test..." : "Test ChatGPT/TikTok")
                             .font(.system(size: 12, weight: .bold))
+                        Text(vpn.isCheckingServices ? "Test..." : "ChatGPT/TikTok")
+                            .font(.system(size: 11, weight: .bold))
                     }
                     .foregroundColor(AppTheme.cyanAccent)
                     .frame(maxWidth: .infinity)
@@ -1396,6 +1473,21 @@ private struct SpeedAndServiceTestCard: View {
                     .cornerRadius(9)
                 }
                 .disabled(vpn.isCheckingServices)
+
+                Button(action: { vpn.runDnsAndUdpCheck(routingMode: routingMode) }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 12, weight: .bold))
+                        Text(vpn.isCheckingDnsUdp ? "Đang đo..." : "DNS & UDP")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .foregroundColor(AppTheme.emerald)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(AppTheme.pillDark)
+                    .cornerRadius(9)
+                }
+                .disabled(vpn.isCheckingDnsUdp)
             }
 
             if vpn.isRunningSpeedtest || vpn.speedtestMbps != nil || vpn.speedtestError != nil {
@@ -1461,6 +1553,21 @@ private struct SpeedAndServiceTestCard: View {
                     }
                 }
             }
+
+            if let du = vpn.dnsUdpSummary {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(du.dnsResolverText)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(du.isDnsSafe ? AppTheme.emerald : AppTheme.amber)
+                    Text(du.udpStatusText)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(du.isUdpOk ? AppTheme.cyanAccent : .red)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.bgDark)
+                .cornerRadius(8)
+            }
         }
         .padding(12)
         .background(AppTheme.cardDark)
@@ -1518,6 +1625,12 @@ private struct PowerCircleSection: View {
         }
         if config.enableTlsFragment {
             tags.append("Frag:\(config.fragmentPackets)")
+        }
+        if config.enableMux {
+            tags.append("Mux:\(config.muxConcurrency)")
+        }
+        if config.enableUdpNoise {
+            tags.append("UDPNoise")
         }
         if config.autoFailover {
             tags.append("Failover")
@@ -1920,6 +2033,8 @@ private struct RoutingTabView: View {
     @Binding var config: ProxyConfigModel
     @ObservedObject var vpn: VPNManager
     let onApplyNow: () -> Void
+    let onApplyNodeBugHost: (String) -> Void
+    let onApplyCleanIp: (String) -> Void
 
     private var hasUnappliedChanges: Bool {
         guard vpn.status == .connected, let running = vpn.activeTunnelConfig else {
@@ -2010,6 +2125,10 @@ private struct RoutingTabView: View {
                                 .cornerRadius(10)
                             }
                         }
+
+                        Text("✓ Chế độ Bỏ qua VN v5.5 đã tích hợp sẵn 1.274 dải CIDR IP Việt Nam (VNNIC/APNIC ~19 KB, siêu nhẹ RAM) + tên miền .vn, Ngân hàng, Zalo, Game VN đi thẳng 100%.")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(AppTheme.emerald)
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2134,6 +2253,116 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 2B. 4G Bug Host & Cloudflare Clean IP Scanner Card (v5.5)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🔍 QUÉT BUG HOST 4G & IP SẠCH CLOUDFLARE (1 CHẠM)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        Text("Đo độ trễ TLS :443 thực tế ngay trên SIM/Wi-Fi hiện tại để tìm Bug Host nhanh nhất hoặc đổi sang IP sạch Cloudflare gần nhất (SGN/SIN/HKG):")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
+
+                        HStack(spacing: 8) {
+                            Button(action: { vpn.runBugHostScan() }) {
+                                Text(vpn.isScanningBugHosts ? "⏳ Đang quét SNI..." : "🔍 Quét Bug Host 4G")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(AppTheme.primaryBlue)
+                                    .cornerRadius(9)
+                            }
+                            .disabled(vpn.isScanningBugHosts)
+
+                            Button(action: { vpn.runCleanIpScan() }) {
+                                Text(vpn.isScanningCleanIps ? "⏳ Đang quét CF..." : "⚡ Quét IP Sạch CF")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 36)
+                                    .background(AppTheme.emerald)
+                                    .cornerRadius(9)
+                            }
+                            .disabled(vpn.isScanningCleanIps)
+                        }
+
+                        if !vpn.bugHostResults.isEmpty {
+                            Text("Kết quả Bug Host TLS :443 nhanh nhất:")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                            ForEach(vpn.bugHostResults.prefix(6)) { item in
+                                HStack(spacing: 6) {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("\(item.target) • \(item.latencyMs) ms")
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(.white)
+                                        Text(item.tag)
+                                            .font(.system(size: 10))
+                                            .foregroundColor(AppTheme.textSub)
+                                    }
+                                    Spacer()
+                                    Button(action: {
+                                        config.enableSpoofSni = true
+                                        config.spoofSni = item.target
+                                        SharedStore.saveConfig(config)
+                                        vpn.infoBanner = "✓ Đã đặt Spoof SNI chung: \(item.target)"
+                                    }) {
+                                        Text("Dùng SNI")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .background(AppTheme.primaryBlue)
+                                            .cornerRadius(6)
+                                    }
+                                    Button(action: { onApplyNodeBugHost(item.target) }) {
+                                        Text("Gắn Node")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .background(AppTheme.emerald)
+                                            .cornerRadius(6)
+                                    }
+                                }
+                                .padding(8)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                            }
+                        }
+
+                        if !vpn.cleanIpResults.isEmpty {
+                            Text("Kết quả IP Sạch Cloudflare mở cổng 443 nhanh nhất:")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(AppTheme.emerald)
+                            ForEach(vpn.cleanIpResults.prefix(6)) { item in
+                                HStack(spacing: 6) {
+                                    Text("\(item.target) [\(item.tag)] • \(item.latencyMs) ms")
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                    Spacer()
+                                    Button(action: { onApplyCleanIp(item.target) }) {
+                                        Text("Đổi IP Node")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(AppTheme.emerald)
+                                            .cornerRadius(6)
+                                    }
+                                }
+                                .padding(8)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
                     // 3. Magic V2Ray Style: Firewall Fragment (Anti-DPI FinalMask TCP)
                     VStack(alignment: .leading, spacing: 11) {
                         Text("PHÂN MẢNH FIREWALL (CHỐNG DPI / CHẶN — FINALMASK)")
@@ -2225,7 +2454,118 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // 4. Tunnel Options
+                    // 4. Multiplex (Mux / XUDP) & FinalMask UDP Noise Card (v5.5)
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("TĂNG TỐC MULTIPLEX (MUX/XUDP) & CHỐNG CHẶN UDP")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        Toggle("Gộp luồng Multiplex (Mux + XUDP Full-Cone NAT)", isOn: $config.enableMux)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableMux) { _ in SharedStore.saveConfig(config) }
+
+                        if config.enableMux {
+                            HStack(spacing: 8) {
+                                ForEach([4, 8, 16], id: \.self) { conc in
+                                    Button(action: {
+                                        config.muxConcurrency = conc
+                                        SharedStore.saveConfig(config)
+                                    }) {
+                                        Text("\(conc) luồng")
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundColor(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 32)
+                                            .background(config.muxConcurrency == conc ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                            .cornerRadius(7)
+                                    }
+                                }
+                            }
+                            Text("Giảm độ trễ mở trang mới & ổn định cổng NAT UDP cho game/gọi thoại. Tự động giữ an toàn cho VLESS Vision.")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(AppTheme.textSub)
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("Bật gói mồi UDP Noise (Chống bóp QUIC / HY2 / WG)", isOn: $config.enableUdpNoise)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableUdpNoise) { _ in SharedStore.saveConfig(config) }
+
+                        if config.enableUdpNoise {
+                            HStack(spacing: 6) {
+                                ForEach([("Nhẹ (16-64)", "16-64"), ("Chuẩn (32-128)", "32-128"), ("Mạnh (64-256)", "64-256")], id: \.1) { (lbl, val) in
+                                    Button(action: {
+                                        config.udpNoiseLength = val
+                                        SharedStore.saveConfig(config)
+                                    }) {
+                                        Text(lbl)
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(height: 32)
+                                            .background(config.udpNoiseLength == val ? AppTheme.emerald : AppTheme.pillDark)
+                                            .cornerRadius(7)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 4B. Smart Wi-Fi / 4G Auto-VPN Card (v5.5)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("📶 TỰ ĐỘNG BẬT / TẮT VPN THEO WI-FI & 4G")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        ForEach(SmartAutoVpnMode.allCases) { mode in
+                            let sel = (config.smartAutoVpnMode == mode)
+                            Button(action: {
+                                config.smartAutoVpnMode = mode
+                                SharedStore.saveConfig(config)
+                            }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 14))
+                                        .foregroundColor(sel ? AppTheme.emerald : AppTheme.textSub)
+                                    Text(mode.displayName)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer()
+                                }
+                                .padding(9)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                            }
+                        }
+
+                        if config.smartAutoVpnMode == .exceptTrustedWifi {
+                            Text("Tên các Wi-Fi tin cậy không cần bật VPN (phân cách bằng dấu phẩy):")
+                                .font(.system(size: 11))
+                                .foregroundColor(AppTheme.textSub)
+                            TextField("vd: Wifi_Nha, VanPhong_5G", text: $config.trustedWifiSsids)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                                .onChange(of: config.trustedWifiSsids) { _ in SharedStore.saveConfig(config) }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 4C. Tunnel Options
                     VStack(alignment: .leading, spacing: 12) {
                         Text("CHẾ ĐỘ ĐƯỜNG HẦM (TUNNEL)")
                             .font(.system(size: 11, weight: .bold))
@@ -2259,7 +2599,7 @@ private struct RoutingTabView: View {
                     // 5. Custom Blocked Domains
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("TÊN MIỀN TỰ CHẶN THÊM (BLOCKLIST)")
+                            Text("TÊN MIỀN / IP CIDR / TỪ KHÓA TỰ CHẶN (BLOCKLIST)")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(AppTheme.textSub)
                             Spacer()
@@ -2274,7 +2614,7 @@ private struct RoutingTabView: View {
                             }
                         }
 
-                        TextField("vd: ads.example.com, mesu.apple.com", text: $config.blockedDomains)
+                        TextField("domain, IP/CIDR (1.2.3.0/24), keyword:ads, *banner*", text: $config.blockedDomains)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
                             .padding(10)
@@ -2342,13 +2682,13 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // 8. Custom Bypass Domains
+                    // 8. Custom Bypass Domains / CIDRs / Keywords
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("TÊN MIỀN BỎ QUA TÙY CHỈNH (XRAY & HTTP)")
+                        Text("ĐI THẲNG TÙY CHỈNH (TÊN MIỀN • IP/CIDR • KEYWORD)")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(AppTheme.textSub)
 
-                        TextField("captive.apple.com, *.local", text: $config.bypassDomains)
+                        TextField("captive.apple.com, 103.28.0.0/16, keyword:bank", text: $config.bypassDomains)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
                             .padding(10)

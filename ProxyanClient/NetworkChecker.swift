@@ -25,6 +25,20 @@ struct ServiceCheckItem: Identifiable, Equatable {
     let status: ServiceStatusKind
 }
 
+struct DnsUdpCheckSummary: Equatable {
+    let dnsResolverText: String
+    let isDnsSafe: Bool
+    let udpStatusText: String
+    let isUdpOk: Bool
+}
+
+struct ScanCandidateItem: Identifiable, Equatable {
+    let id: String
+    let target: String
+    let tag: String
+    let latencyMs: Int
+}
+
 /// Zero-buffer streaming speedtest: counts incoming chunk bytes and discards buffers immediately (0 MB RAM spike).
 final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
     typealias ProgressHandler = (_ mbps: Double, _ bytesPerSec: UInt64, _ progress: Double) -> Void
@@ -98,7 +112,7 @@ final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
         let newSession = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.5", forHTTPHeaderField: "User-Agent")
 
         let dataTask = newSession.dataTask(with: req)
 
@@ -349,6 +363,282 @@ enum NetworkChecker {
         }
     }
 
+    /// Checks active DNS resolver location (DNS Leak Test via edns.ip-api.com + CF trace fallback) and real RFC 5389 STUN UDP reachability.
+    static func checkDnsLeakAndUdp(
+        isVpnConnected: Bool,
+        routingMode: RoutingMode,
+        completion: @escaping (DnsUdpCheckSummary) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let group = DispatchGroup()
+            var dnsText = "Không xác định được máy chủ DNS"
+            var dnsSafe = false
+            var udpText = "✕ UDP không thông (bị chặn hoặc đang tắt UDP)"
+            var udpOk = false
+
+            // 1. DNS Leak Check
+            group.enter()
+            let randHex = (0..<8).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+            let ednsUrlStr = "https://\(randHex).edns.ip-api.com/json"
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 4.5
+            cfg.timeoutIntervalForResource = 5.5
+            cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            let session = URLSession(configuration: cfg)
+
+            func evaluateDns(ip: String, geo: String) {
+                let lowerGeo = geo.lowercased()
+                let isVnDns = lowerGeo.contains("vietnam") || lowerGeo.contains("viet nam") ||
+                    lowerGeo.contains("viettel") || lowerGeo.contains("vnpt") ||
+                    lowerGeo.contains("fpt") || lowerGeo.contains("mobifone")
+                if isVpnConnected && routingMode == .global && isVnDns {
+                    dnsSafe = false
+                    dnsText = "⚠ Cảnh báo lộ DNS VN: \(ip) (\(geo))"
+                } else {
+                    dnsSafe = true
+                    dnsText = "✓ DNS: \(ip)\(geo.isEmpty ? "" : " • \(geo)")"
+                }
+            }
+
+            if let url = URL(string: ednsUrlStr) {
+                session.dataTask(with: url) { data, _, _ in
+                    if let data = data,
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let dnsObj = obj["dns"] as? [String: Any],
+                       let ip = dnsObj["ip"] as? String, !ip.isEmpty {
+                        let geo = (dnsObj["geo"] as? String) ?? ""
+                        evaluateDns(ip: ip, geo: geo)
+                        session.finishTasksAndInvalidate()
+                        group.leave()
+                        return
+                    }
+                    // Fallback to Cloudflare DoH trace
+                    if let fbUrl = URL(string: "https://1.1.1.1/cdn-cgi/trace") {
+                        session.dataTask(with: fbUrl) { fbData, _, _ in
+                            session.finishTasksAndInvalidate()
+                            if let fbData = fbData, let str = String(data: fbData, encoding: .utf8) {
+                                var colo = ""
+                                var loc = ""
+                                for line in str.split(separator: "\n") {
+                                    if line.hasPrefix("colo=") { colo = String(line.dropFirst(5)) }
+                                    if line.hasPrefix("loc=") { loc = String(line.dropFirst(4)) }
+                                }
+                                if !colo.isEmpty {
+                                    dnsSafe = true
+                                    dnsText = "✓ DNS Cloudflare Edge (\(colo)\(loc.isEmpty ? "" : " • \(loc)"))"
+                                }
+                            }
+                            group.leave()
+                        }.resume()
+                    } else {
+                        session.finishTasksAndInvalidate()
+                        group.leave()
+                    }
+                }.resume()
+            } else {
+                session.finishTasksAndInvalidate()
+                group.leave()
+            }
+
+            // 2. Real STUN UDP Check
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let stun = NetworkDiagnostics.probeStunUdp(timeoutMs: 2600) {
+                    udpOk = true
+                    udpText = "✓ UDP thông (\(stun.rttMs) ms • \(stun.mappedEndpoint))"
+                }
+                group.leave()
+            }
+
+            group.notify(queue: .main) {
+                completion(DnsUdpCheckSummary(
+                    dnsResolverText: dnsText,
+                    isDnsSafe: dnsSafe,
+                    udpStatusText: udpText,
+                    isUdpOk: udpOk
+                ))
+            }
+        }
+    }
+
+    // MARK: - 4G Bug Host & Cloudflare Clean IP Scanner (v5.5)
+
+    static let defaultVnBugHosts: [(host: String, tag: String)] = [
+        ("www.speedtest.com", "Speedtest"),
+        ("m.tiktok.com", "TikTok"),
+        ("v16-webapp.tiktok.com", "TikTok CDN"),
+        ("m.youtube.com", "YouTube"),
+        ("i.ytimg.com", "YouTube CDN"),
+        ("zalo.me", "Zalo"),
+        ("chat.zalo.me", "Zalo Chat"),
+        ("dl.kgvn.garenanow.com", "Liên Quân"),
+        ("cdn.vn.garenanow.com", "Garena CDN"),
+        ("m.facebook.com", "Facebook"),
+        ("tv360.vn", "Viettel TV360"),
+        ("vietteltelecom.vn", "Viettel"),
+        ("vnpt.com.vn", "VNPT"),
+        ("zingmp3.vn", "ZingMP3"),
+        ("shopeemobile.com", "Shopee"),
+        ("cdnjs.cloudflare.com", "Cloudflare JS")
+    ]
+
+    static let sampleCloudflareCleanIps: [String] = [
+        "104.16.132.229", "104.17.112.188", "104.18.22.45", "104.18.38.120",
+        "104.19.144.82", "104.21.16.95", "104.21.48.201", "104.26.10.78",
+        "172.64.80.1", "172.64.150.42", "172.66.40.115", "172.67.72.164",
+        "172.67.180.55", "162.159.36.1", "162.159.135.42", "162.159.152.4",
+        "188.114.96.3", "188.114.97.3", "1.1.1.1", "1.0.0.1"
+    ]
+
+    /// Measures real TLS 1.2/1.3 SNI handshake latency on port 443 across candidate 4G Bug Hosts.
+    static func scanBugHosts(completion: @escaping ([ScanCandidateItem]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sem = DispatchSemaphore(value: 6)
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var found: [ScanCandidateItem] = []
+
+            for item in defaultVnBugHosts {
+                group.enter()
+                sem.wait()
+                let tlsOpts = NWProtocolTLS.Options()
+                sec_protocol_options_set_tls_server_name(tlsOpts.securityProtocolOptions, item.host)
+                let params = NWParameters(tls: tlsOpts)
+                let conn = NWConnection(host: NWEndpoint.Host(item.host), port: 443, using: params)
+                let start = DispatchTime.now()
+                var done = false
+                let itemLock = NSLock()
+
+                let finish: (Int?) -> Void = { ms in
+                    itemLock.lock()
+                    guard !done else {
+                        itemLock.unlock()
+                        return
+                    }
+                    done = true
+                    itemLock.unlock()
+                    conn.cancel()
+                    if let ms = ms {
+                        lock.lock()
+                        found.append(ScanCandidateItem(id: item.host, target: item.host, tag: item.tag, latencyMs: ms))
+                        lock.unlock()
+                    }
+                    sem.signal()
+                    group.leave()
+                }
+
+                conn.stateUpdateHandler = { st in
+                    switch st {
+                    case .ready:
+                        let ms = max(1, Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000))
+                        finish(ms)
+                    case .failed, .cancelled:
+                        finish(nil)
+                    default:
+                        break
+                    }
+                }
+                conn.start(queue: pingQueue)
+                pingQueue.asyncAfter(deadline: .now() + 2.4) {
+                    finish(nil)
+                }
+            }
+
+            group.notify(queue: .main) {
+                completion(found.sorted { $0.latencyMs < $1.latencyMs })
+            }
+        }
+    }
+
+    /// Scans Cloudflare Edge Anycast IPs on port 443 and extracts nearest datacenter `colo` (e.g. SGN, HAN, SIN, HKG).
+    static func scanCloudflareCleanIps(completion: @escaping ([ScanCandidateItem]) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sem = DispatchSemaphore(value: 6)
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var found: [ScanCandidateItem] = []
+
+            for ip in sampleCloudflareCleanIps {
+                group.enter()
+                sem.wait()
+                measureTcpPing(host: ip, port: 443, timeout: 2.0) { ms in
+                    guard let ms = ms else {
+                        sem.signal()
+                        group.leave()
+                        return
+                    }
+                    // Quick HTTP trace on port 80 to identify Cloudflare airport colo (SGN/SIN/HKG...)
+                    pingQueue.async {
+                        let colo = Self.fetchCloudflareColo(ip: ip, timeoutMs: 1200) ?? "CF:443"
+                        lock.lock()
+                        found.append(ScanCandidateItem(id: ip, target: ip, tag: colo, latencyMs: ms))
+                        lock.unlock()
+                        sem.signal()
+                        group.leave()
+                    }
+                }
+            }
+
+            group.notify(queue: .main) {
+                completion(found.sorted { $0.latencyMs < $1.latencyMs })
+            }
+        }
+    }
+
+    private static func fetchCloudflareColo(ip: String, timeoutMs: Int) -> String? {
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(80).bigEndian
+        guard ip.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) == 1 }) else { return nil }
+
+        let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if rc != 0 {
+            if errno != EINPROGRESS { return nil }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            if poll(&pfd, 1, Int32(timeoutMs)) <= 0 { return nil }
+        }
+        _ = fcntl(fd, F_SETFL, flags)
+        var tv = timeval(tv_sec: 1, tv_usec: 200_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        let req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan/5.5\r\nConnection: close\r\n\r\n"
+        let bytes = Array(req.utf8)
+        let sent = bytes.withUnsafeBytes { buf -> Int in
+            guard let base = buf.baseAddress else { return -1 }
+            return send(fd, base, bytes.count, 0)
+        }
+        guard sent > 0 else { return nil }
+
+        var rbuf = [UInt8](repeating: 0, count: 512)
+        let got = rbuf.withUnsafeMutableBytes { buf -> Int in
+            guard let base = buf.baseAddress else { return -1 }
+            return recv(fd, base, 512, 0)
+        }
+        guard got > 0, let txt = String(bytes: rbuf[0..<got], encoding: .isoLatin1) else { return nil }
+        for line in txt.split(separator: "\n") {
+            let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if clean.hasPrefix("colo=") {
+                let code = String(clean.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if !code.isEmpty { return code }
+            }
+        }
+        return nil
+    }
+
     /// Checks public IP, country and ISP over HTTPS through the active VPN/Proxy tunnel.
     static func fetchPublicIp(completion: @escaping (Result<PublicIpInfo, Error>) -> Void) {
         let cfg = URLSessionConfiguration.ephemeral
@@ -390,7 +680,7 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.5", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,

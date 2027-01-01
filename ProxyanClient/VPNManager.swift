@@ -47,6 +47,14 @@ final class VPNManager: ObservableObject {
     @Published var isCheckingServices: Bool = false
     @Published var serviceResults: [ServiceCheckItem] = []
 
+    @Published var isCheckingDnsUdp: Bool = false
+    @Published var dnsUdpSummary: DnsUdpCheckSummary?
+
+    @Published var isScanningBugHosts: Bool = false
+    @Published var bugHostResults: [ScanCandidateItem] = []
+    @Published var isScanningCleanIps: Bool = false
+    @Published var cleanIpResults: [ScanCandidateItem] = []
+
     @Published var errorMessage: String?
     @Published var infoBanner: String?
     @Published var lastDisconnectReason: String = "Không có"
@@ -234,14 +242,40 @@ final class VPNManager: ObservableObject {
         targetManager.localizedDescription = "Proxyan"
         targetManager.isEnabled = true
 
-        if config.onDemandKeepAlive {
-            let rule = NEOnDemandRuleConnect()
-            rule.interfaceTypeMatch = .any
-            targetManager.onDemandRules = [rule]
+        switch config.smartAutoVpnMode {
+        case .cellularOnly:
+            let wifiOff = NEOnDemandRuleDisconnect()
+            wifiOff.interfaceTypeMatch = .wiFi
+            let cellOn = NEOnDemandRuleConnect()
+            cellOn.interfaceTypeMatch = .cellular
+            targetManager.onDemandRules = [wifiOff, cellOn]
             targetManager.isOnDemandEnabled = true
-        } else {
-            targetManager.onDemandRules = []
-            targetManager.isOnDemandEnabled = false
+        case .exceptTrustedWifi:
+            let ssids = config.trustedWifiSsids
+                .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let anyOn = NEOnDemandRuleConnect()
+            anyOn.interfaceTypeMatch = .any
+            if !ssids.isEmpty {
+                let trustedOff = NEOnDemandRuleDisconnect()
+                trustedOff.interfaceTypeMatch = .wiFi
+                trustedOff.ssidMatch = ssids
+                targetManager.onDemandRules = [trustedOff, anyOn]
+            } else {
+                targetManager.onDemandRules = [anyOn]
+            }
+            targetManager.isOnDemandEnabled = true
+        case .off:
+            if config.onDemandKeepAlive {
+                let rule = NEOnDemandRuleConnect()
+                rule.interfaceTypeMatch = .any
+                targetManager.onDemandRules = [rule]
+                targetManager.isOnDemandEnabled = true
+            } else {
+                targetManager.onDemandRules = []
+                targetManager.isOnDemandEnabled = false
+            }
         }
 
         targetManager.saveToPreferences { [weak self] saveErr in
@@ -367,6 +401,49 @@ final class VPNManager: ObservableObject {
             guard let self = self else { return }
             self.isCheckingServices = false
             self.serviceResults = items
+        }
+    }
+
+    func runDnsAndUdpCheck(routingMode: RoutingMode) {
+        guard !isCheckingDnsUdp else { return }
+        isCheckingDnsUdp = true
+        let connectedNow = (status == .connected)
+        NetworkChecker.checkDnsLeakAndUdp(isVpnConnected: connectedNow, routingMode: routingMode) { [weak self] summary in
+            guard let self = self else { return }
+            self.isCheckingDnsUdp = false
+            self.dnsUdpSummary = summary
+        }
+    }
+
+    func runBugHostScan() {
+        guard !isScanningBugHosts else { return }
+        isScanningBugHosts = true
+        bugHostResults = []
+        NetworkChecker.scanBugHosts { [weak self] items in
+            guard let self = self else { return }
+            self.isScanningBugHosts = false
+            self.bugHostResults = items
+            if items.isEmpty {
+                self.errorMessage = "Không tìm thấy Bug Host nào phản hồi TLS :443 trên mạng hiện tại."
+            } else {
+                self.infoBanner = "🔍 Quét xong: \(items.count) Bug Host thông TLS :443 (nhanh nhất: \(items[0].target) • \(items[0].latencyMs) ms)"
+            }
+        }
+    }
+
+    func runCleanIpScan() {
+        guard !isScanningCleanIps else { return }
+        isScanningCleanIps = true
+        cleanIpResults = []
+        NetworkChecker.scanCloudflareCleanIps { [weak self] items in
+            guard let self = self else { return }
+            self.isScanningCleanIps = false
+            self.cleanIpResults = items
+            if items.isEmpty {
+                self.errorMessage = "Không quét được IP Cloudflare nào mở cổng 443."
+            } else {
+                self.infoBanner = "⚡ Quét xong: \(items.count) IP sạch Cloudflare (nhanh nhất: \(items[0].target) [\(items[0].tag)] • \(items[0].latencyMs) ms)"
+            }
         }
     }
 

@@ -2,7 +2,6 @@
   "title": "Proxyan – Toàn bộ lịch sử dự án (Android → iPhone)",
   "generated_at": "2027-01-01T17:48+07:00",
   "owner_goal": "Một hệ thống chia sẻ mạng/VPN: máy Android bật VPN rồi phát lại qua Hotspot dưới dạng proxy (SOCKS5/HTTP) giống Every Proxy; iPhone (TrollStore) và Android (APK) cài app client Proxyan để kết nối vào proxy đó và dùng đầy đủ các node VLESS/VMess/Trojan/SS/HY2/WG như Happ/v2RayTun/Shadowrocket.",
-
   "phase_1_android_app": {
     "period": "2026-12-29",
     "project_root": "C:/Users/APC/AndroidStudioProjects/Proxyan",
@@ -34,7 +33,6 @@
       "v2.0: giao diện Dark OLED, icon riêng, tổng MB/GB lâu dài, log bền, thông báo tốc độ như v2RayTun/Every Proxy"
     ]
   },
-
   "phase_2_iphone_app": {
     "period": "2027-01-01",
     "project_root": "G:/app kết nối proxy iphone",
@@ -91,26 +89,22 @@
       "v5.3 run 53122499675: lỗi biên dịch Kotlin ở MainActivity.kt / NetworkChecker.kt / QrHelper.kt → sửa và build lại thành công ở run 53122979199"
     ]
   },
-
   "qa_answers_given": [
     "ESign: app ký/cài .ipa trên iPhone không cần máy tính, cần chứng chỉ (.p12 + .mobileprovision); chứng chỉ free/Enterprise thường không có quyền Network Extension nên VPN không bật được",
     "Chứng chỉ lẻ khóa theo UDID từng máy, mua 1 cái chỉ dùng 1 máy",
     "Cách free cho iPhone không có TrollStore: (1) chỉnh Proxy HTTP thủ công trong Cài đặt Wi-Fi trỏ tới IP Android:8080; (2) dùng app VPN miễn phí trên App Store như Happ, v2RayTun, Streisand, Karing, V2Box, sing-box rồi thêm SOCKS5 192.168.43.1:1080",
     "TrollStore không cần chứng chỉ trả phí; workflow chỉ ký ad-hoc (--sign -) để nhúng entitlements, bắt buộc để VPN chạy"
   ],
-
   "current_status": {
     "done": "v5.4 build thành công ngay lần đầu (run 53126823591, commit 1bf69d32); release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4 gồm ProxyanClient-TrollStore.ipa, .tipa và ProxyanClient-Android.apk đã tải về thư mục gốc và kiểm tra cấu trúc/chữ ký.",
     "not_yet_verified": "Chưa test thực tế bản v5.4 trên điện thoại Android thật và iPhone 7 Plus.",
     "known_limits": "Chế độ HTTP hệ thống trên iOS không có số liệu tốc độ realtime; chưa có Per-App VPN trên Android và CIDR IP Việt Nam (có thể làm ở v5.5 nếu cần)."
   },
-
   "next_steps": [
     "Cài ProxyanClient-Android.apk lên điện thoại Android, cấp quyền VPN, test kết nối SOCKS5/HTTP & VLESS/VMess, Spoof SNI + Fragment",
     "Test nhập Clash YAML/Sub tự động 12h, QR camera/ảnh, Speedtest, kiểm tra dịch vụ, sao lưu JSON, phím tắt proxyan://",
     "Cài ProxyanClient-TrollStore.tipa v5.3 lên iPhone 7 Plus để đồng bộ version và test lại cùng tính năng",
     "Nếu có lỗi thực tế: gửi log (tab Cài đặt → Copy nhật ký), sửa rồi chạy scratch/upload_to_github.py (đặt SKIP_CI=1 khi chỉ cập nhật tài liệu/state)"
   ],
-
   "rules": "Trả lời tiếng Việt. iOS 15.0; tunnelRemoteAddress luôn '127.0.0.1'; giữ entitlements TROLLTROLL + ad-hoc codesign; không dùng info:/entitlements: trong project.yml; không link cùng lúc 2 xcframework; dữ liệu chung qua App Group group.com.proxyan.client; mọi CGoInvoke qua XrayBridge (có khóa); @Published chỉ cập nhật trên main thread; tăng version ở project.yml + 2 Info.plist + build.gradle.kts + tag trong build-ipa.yml khi phát hành. Android: giữ keystore proxyan-release.jks, không commit libXray.aar; khi chỉ đẩy tài liệu/project_state dùng commit [skip ci]."
 }

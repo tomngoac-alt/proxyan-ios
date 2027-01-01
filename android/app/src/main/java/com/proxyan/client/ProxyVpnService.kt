@@ -225,8 +225,10 @@ class ProxyVpnService : VpnService() {
                 else -> ""
             }
             val fragTag = if (cfg.enableTlsFragment) "+Frag(${cfg.fragmentPackets}:${cfg.fragmentLength})" else ""
+            val muxTag = if (cfg.enableMux) "+Mux(${cfg.muxConcurrency})" else ""
+            val noiseTag = if (cfg.enableUdpNoise) "+UDPNoise" else ""
             val shareTag = if (cfg.enableLanShare) "+Hotspot(S5:${cfg.lanShareSocksPort}/HTTP:${cfg.lanShareHttpPort})" else ""
-            val extraTags = listOf(spoofTag, fragTag, shareTag).filter { it.isNotEmpty() }.joinToString(" ")
+            val extraTags = listOf(spoofTag, fragTag, muxTag, noiseTag, shareTag).filter { it.isNotEmpty() }.joinToString(" ")
             SharedStore.appendLog("Cấu hình TUN/Xray $extraTags (v4:${resolved.first.size}, v6:${resolved.second.size})")
 
             if (myGen != generation) {
@@ -499,7 +501,7 @@ class ProxyVpnService : VpnService() {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Proxyan-Android/5.4")
+                setRequestProperty("User-Agent", "Proxyan-Android/5.5")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             conn.responseCode in 200..399
@@ -703,7 +705,12 @@ class ProxyVpnService : VpnService() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         SharedStore.init(context)
+        SmartAutoVpnWatcher.install(context)
         val cfg = SharedStore.loadConfig()
+        if (cfg.smartAutoVpnMode != SmartAutoVpnMode.OFF) {
+            SmartAutoVpnWatcher.scheduleEvaluate(context, 1000L)
+            return
+        }
         if (!cfg.onDemandKeepAlive) return
         if (VpnService.prepare(context) == null) {
             SharedStore.appendLog("Tự kết nối lại sau khi khởi động máy")

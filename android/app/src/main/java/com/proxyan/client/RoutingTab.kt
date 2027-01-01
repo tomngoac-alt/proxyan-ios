@@ -100,6 +100,14 @@ fun MainActivity.buildRoutingTab(): View {
             rebuildCurrentTab()
         })
     }
+    if (config.routingMode == RoutingMode.BYPASS_VN) {
+        routeCard.addView(Ui.text(
+            ctx,
+            "✓ Chế độ Bỏ qua VN v5.5 đã tích hợp sẵn 1.274 dải CIDR IP Việt Nam (VNNIC/APNIC) + tên miền .vn, Ngân hàng, Zalo, Game VN đi thẳng 100%.",
+            10.5f,
+            AppColors.EMERALD
+        ).apply { setPadding(0, Ui.dp(ctx, 4), 0, 0) })
+    }
     root.addView(routeCard)
 
     // ==================== 2. SPOOF SNI (MAGIC V2RAY) ====================
@@ -200,6 +208,89 @@ fun MainActivity.buildRoutingTab(): View {
         setPadding(0, Ui.dp(ctx, 8), 0, 0)
     })
     root.addView(spoofCard)
+
+    // ==================== 2B. BUG HOST & CLEAN IP SCANNER (v5.5) ====================
+    val scanCard = Ui.card(ctx, 14)
+    scanCard.addView(Ui.sectionTitle(ctx, "🔍 QUÉT BUG HOST 4G & IP SẠCH CLOUDFLARE (1 CHẠM)", AppColors.EMERALD))
+    scanCard.addView(Ui.text(
+        ctx,
+        "Đo độ trễ TLS :443 thực tế ngay trên SIM/Wi-Fi hiện tại để tìm Bug Host nhanh nhất hoặc đổi sang IP sạch Cloudflare gần nhất (SGN/SIN/HKG):",
+        11f,
+        AppColors.TEXT_SUB
+    ).apply { setPadding(0, Ui.dp(ctx, 6), 0, 0) })
+    val scanBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+    val scanBugBtn = Ui.actionButton(ctx, if (isScanningBugHosts) "⏳ Đang quét SNI..." else "🔍 Quét Bug Host 4G", AppColors.BLUE, heightDp = 36, textSizeSp = 12f) {
+        if (!isScanningBugHosts) runBugHostScan()
+    }
+    val scanCfBtn = Ui.actionButton(ctx, if (isScanningCleanIps) "⏳ Đang quét CF..." else "⚡ Quét IP Sạch CF", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
+        if (!isScanningCleanIps) runCleanIpScan()
+    }
+    Ui.addRowItem(scanBtnRow, scanBugBtn, 1f)
+    Ui.addRowItem(scanBtnRow, scanCfBtn, 1f, 8)
+    scanCard.addView(scanBtnRow)
+
+    val scanResultsBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+    scanCard.addView(scanResultsBox)
+
+    fun renderScanResults() {
+        scanResultsBox.removeAllViews()
+        scanBugBtn.text = if (isScanningBugHosts) "⏳ Đang quét SNI..." else "🔍 Quét Bug Host 4G"
+        scanCfBtn.text = if (isScanningCleanIps) "⏳ Đang quét CF..." else "⚡ Quét IP Sạch CF"
+        if (bugHostResults.isNotEmpty()) {
+            scanResultsBox.addView(Ui.text(ctx, "Kết quả Bug Host TLS :443 nhanh nhất:", 10.5f, AppColors.CYAN, bold = true).apply {
+                setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 4))
+            })
+            for (item in bugHostResults.prefix(6)) {
+                val r = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 8)
+                    setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 7), Ui.dp(ctx, 6), Ui.dp(ctx, 7))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(ctx, 5)
+                    }
+                }
+                val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(Ui.text(ctx, "${item.target} • ${item.latencyMs} ms", 11.5f, AppColors.TEXT_MAIN, bold = true, mono = true))
+                col.addView(Ui.text(ctx, item.tag, 10f, AppColors.TEXT_SUB))
+                Ui.addRowItem(r, col, 1f)
+                r.addView(Ui.smallButton(ctx, "Dùng SNI", AppColors.BLUE, AppColors.TEXT_MAIN, 28) {
+                    applyBugHostAsSpoofSni(item.target)
+                })
+                r.addView(Ui.smallButton(ctx, "Gắn Node", AppColors.EMERALD, AppColors.TEXT_MAIN, 28) {
+                    applyBugHostToActiveNode(item.target)
+                }.apply { Ui.setMargins(this, 5, 0, 0, 0) })
+                scanResultsBox.addView(r)
+            }
+        }
+        if (cleanIpResults.isNotEmpty()) {
+            scanResultsBox.addView(Ui.text(ctx, "Kết quả IP Sạch Cloudflare mở cổng 443 nhanh nhất:", 10.5f, AppColors.EMERALD, bold = true).apply {
+                setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4))
+            })
+            for (item in cleanIpResults.prefix(6)) {
+                val r = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 8)
+                    setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 7), Ui.dp(ctx, 6), Ui.dp(ctx, 7))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(ctx, 5)
+                    }
+                }
+                Ui.addRowItem(r, Ui.text(ctx, "${item.target} [${item.tag}] • ${item.latencyMs} ms", 11.5f, AppColors.TEXT_MAIN, bold = true, mono = true), 1f)
+                r.addView(Ui.smallButton(ctx, "Đổi IP Node", AppColors.EMERALD, AppColors.TEXT_MAIN, 28) {
+                    applyCleanIpToActiveNode(item.target)
+                })
+                scanResultsBox.addView(r)
+            }
+        }
+    }
+    renderScanResults()
+    liveUpdaters.add { renderScanResults() }
+    root.addView(scanCard)
 
     // ==================== 3. ANTI-DPI FRAGMENT ====================
     val fragCard = Ui.card(ctx, 14)
@@ -304,7 +395,128 @@ fun MainActivity.buildRoutingTab(): View {
     }
     root.addView(fragCard)
 
-    // ==================== 4. TUNNEL OPTIONS ====================
+    // ==================== 4. MULTIPLEX (MUX/XUDP) & UDP NOISE (v5.5) ====================
+    val muxCard = Ui.card(ctx, 14)
+    muxCard.addView(Ui.sectionTitle(ctx, "TĂNG TỐC MULTIPLEX (MUX/XUDP) & CHỐNG CHẶN UDP", AppColors.CYAN))
+    muxCard.addView(toggleRowBlock(
+        ctx,
+        "Gộp luồng Multiplex (Mux + XUDP Full-Cone NAT)",
+        "Giảm độ trễ mở trang mới & ổn định cổng NAT UDP cho game/gọi thoại. Tự động giữ an toàn cho VLESS Vision.",
+        config.enableMux
+    ) { v ->
+        config.enableMux = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    })
+    if (config.enableMux) {
+        val muxRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        val concs = listOf(4, 8, 16)
+        concs.forEachIndexed { idx, conc ->
+            val btn = TextView(ctx).apply {
+                text = "$conc luồng"
+                gravity = Gravity.CENTER
+                setTextColor(AppColors.TEXT_MAIN)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                background = Ui.roundedBg(ctx, if (config.muxConcurrency == conc) AppColors.BLUE else AppColors.PILL_DARK, 8)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(ctx, 32))
+                isClickable = true
+                setOnClickListener {
+                    config.muxConcurrency = conc
+                    SharedStore.saveConfig(config)
+                    saveConfigAndRefresh()
+                    rebuildCurrentTab()
+                }
+            }
+            Ui.addRowItem(muxRow, btn, 1f, if (idx == 0) 0 else 6)
+        }
+        muxCard.addView(muxRow)
+    }
+
+    muxCard.addView(Ui.divider(ctx))
+
+    muxCard.addView(toggleRowBlock(
+        ctx,
+        "Bật gói mồi UDP Noise (Chống bóp QUIC / HY2 / WG)",
+        null,
+        config.enableUdpNoise
+    ) { v ->
+        config.enableUdpNoise = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    })
+    if (config.enableUdpNoise) {
+        val noiseRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        val presets = listOf("Nhẹ (16-64)" to "16-64", "Chuẩn (32-128)" to "32-128", "Mạnh (64-256)" to "64-256")
+        presets.forEachIndexed { idx, (lbl, valStr) ->
+            val btn = TextView(ctx).apply {
+                text = lbl
+                gravity = Gravity.CENTER
+                setTextColor(AppColors.TEXT_MAIN)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                background = Ui.roundedBg(ctx, if (config.udpNoiseLength == valStr) AppColors.EMERALD else AppColors.PILL_DARK, 8)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(ctx, 32))
+                isClickable = true
+                setOnClickListener {
+                    config.udpNoiseLength = valStr
+                    SharedStore.saveConfig(config)
+                    saveConfigAndRefresh()
+                    rebuildCurrentTab()
+                }
+            }
+            Ui.addRowItem(noiseRow, btn, 1f, if (idx == 0) 0 else 6)
+        }
+        muxCard.addView(noiseRow)
+    }
+    root.addView(muxCard)
+
+    // ==================== 4B. SMART AUTO-VPN THEO WI-FI / 4G (v5.5) ====================
+    val autoCard = Ui.card(ctx, 14)
+    autoCard.addView(Ui.sectionTitle(ctx, "📶 TỰ ĐỘNG BẬT / TẮT VPN THEO WI-FI & 4G", AppColors.EMERALD))
+    autoCard.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 8)) })
+    for (mode in SmartAutoVpnMode.values()) {
+        autoCard.addView(selectableRow(ctx, mode.displayName, null, config.smartAutoVpnMode == mode) {
+            config.smartAutoVpnMode = mode
+            SharedStore.saveConfig(config)
+            if (mode == SmartAutoVpnMode.OFF) {
+                VpnManager.infoBanner = "Đã tắt Smart Auto-VPN"
+            } else {
+                SmartAutoVpnWatcher.scheduleEvaluate(ctx, 400L)
+                VpnManager.infoBanner = "✓ Đã bật Smart Auto-VPN"
+            }
+            rebuildCurrentTab()
+        })
+    }
+    if (config.smartAutoVpnMode == SmartAutoVpnMode.EXCEPT_TRUSTED_WIFI) {
+        val curSsid = NetworkDiagnostics.currentConnectedWifiSsid(ctx)
+        autoCard.addView(labelText(ctx, "Tên các Wi-Fi tin cậy không cần bật VPN (phân cách bằng dấu phẩy):"))
+        autoCard.addView(Ui.editText(
+            ctx,
+            config.trustedWifiSsids,
+            "vd: Wifi_Nha, VanPhong_5G",
+            InputType.TYPE_CLASS_TEXT
+        ) { value ->
+            config.trustedWifiSsids = value
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+        })
+        if (!curSsid.isNullOrEmpty()) {
+            autoCard.addView(Ui.smallButton(ctx, "➕ Thêm Wi-Fi hiện tại ($curSsid)", AppColors.PILL_DARK, AppColors.CYAN, 30) {
+                val existing = config.trustedWifiSsids.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+                if (existing.none { it.equals(curSsid, ignoreCase = true) }) existing.add(curSsid)
+                config.trustedWifiSsids = existing.joinToString(", ")
+                SharedStore.saveConfig(config)
+                saveConfigAndRefresh()
+                rebuildCurrentTab()
+            }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) })
+        }
+    }
+    root.addView(autoCard)
+
+    // ==================== 5. TUNNEL OPTIONS ====================
     val tunCard = Ui.card(ctx, 14)
     tunCard.addView(Ui.sectionTitle(ctx, "CHẾ ĐỘ ĐƯỜNG HẦM (TUNNEL)"))
     tunCard.addView(toggleRowBlock(ctx, "Chuyển tiếp UDP (Game / DNS / QUIC)", null, config.enableUdp) { v ->
@@ -406,7 +618,7 @@ fun MainActivity.buildRoutingTab(): View {
     // ==================== 5. CUSTOM BLOCKED DOMAINS ====================
     val blockCard = Ui.card(ctx, 14)
     val blockHead = Ui.hRow(ctx)
-    Ui.addRowItem(blockHead, Ui.sectionTitle(ctx, "TÊN MIỀN TỰ CHẶN THÊM (BLOCKLIST)"), 1f)
+    Ui.addRowItem(blockHead, Ui.sectionTitle(ctx, "TÊN MIỀN / IP CIDR / TỪ KHÓA TỰ CHẶN (BLOCKLIST)"), 1f)
     blockHead.addView(Ui.smallButton(ctx, "+ Chặn cập nhật iOS/Android", AppColors.PILL_DARK, AppColors.AMBER, 28) {
         val extras = XrayBridge.iosAndroidUpdateBlockDomains.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         val existing = config.blockedDomains.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
@@ -422,7 +634,7 @@ fun MainActivity.buildRoutingTab(): View {
     blockCard.addView(Ui.editText(
         ctx,
         config.blockedDomains,
-        "vd: ads.example.com, mesu.apple.com",
+        "domain, IP/CIDR (1.2.3.0/24), keyword:ads, *banner*",
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
     ) { value ->
         config.blockedDomains = value
@@ -473,6 +685,43 @@ fun MainActivity.buildRoutingTab(): View {
     dnsCard.addView(dnsRow)
     root.addView(dnsCard)
 
+    // ==================== 6B. DNS LEAK & STUN UDP CHECK (v5.5) ====================
+    val dnsTestCard = Ui.card(ctx, 14)
+    val dnsTestTop = Ui.hRow(ctx)
+    Ui.addRowItem(dnsTestTop, Ui.sectionTitle(ctx, "KIỂM TRA RÒ RỈ DNS & UDP STUN THỰC TẾ"), 1f)
+    val dnsTestBtn = Ui.smallButton(ctx, if (isCheckingDnsUdp) "Đang đo..." else "▶ Kiểm tra", AppColors.EMERALD, AppColors.TEXT_MAIN, 30) {
+        runDnsAndUdpCheck()
+    }
+    dnsTestCard.addView(dnsTestTop.apply { addView(dnsTestBtn) })
+    val dnsResBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 6)
+        }
+    }
+    dnsTestCard.addView(dnsResBox)
+    fun renderDnsUdpUi() {
+        dnsTestBtn.text = if (isCheckingDnsUdp) "Đang đo..." else "▶ Kiểm tra"
+        dnsResBox.removeAllViews()
+        val res = dnsUdpResult
+        if (res == null) {
+            dnsResBox.addView(Ui.text(
+                ctx,
+                if (isCheckingDnsUdp) "Đang kiểm tra DNS leak và gửi gói STUN UDP..." else "Bấm Kiểm tra để xem DNS đầu ra có bị lộ không và UDP (game/QUIC/HY2) có thông không.",
+                11f,
+                AppColors.TEXT_SUB
+            ))
+            return
+        }
+        dnsResBox.addView(Ui.text(ctx, res.dnsResolverText, 12f, if (res.isDnsSafe) AppColors.EMERALD else AppColors.AMBER, bold = true))
+        dnsResBox.addView(Ui.text(ctx, res.udpStatusText, 12f, if (res.isUdpOk) AppColors.EMERALD else AppColors.RED, bold = true).apply {
+            setPadding(0, Ui.dp(ctx, 4), 0, 0)
+        })
+    }
+    renderDnsUdpUi()
+    liveUpdaters.add { renderDnsUdpUi() }
+    root.addView(dnsTestCard)
+
     // ==================== 7. MTU ====================
     val mtuCard = Ui.card(ctx, 14)
     mtuCard.addView(Ui.sectionTitle(ctx, "KÍCH THƯỚC GÓI MTU (MẶC ĐỊNH: 1500)"))
@@ -502,11 +751,11 @@ fun MainActivity.buildRoutingTab(): View {
 
     // ==================== 8. CUSTOM BYPASS DOMAINS ====================
     val bypassCard = Ui.card(ctx, 14)
-    bypassCard.addView(Ui.sectionTitle(ctx, "TÊN MIỀN BỎ QUA TÙY CHỈNH (XRAY & HTTP)"))
+    bypassCard.addView(Ui.sectionTitle(ctx, "ĐI THẲNG TÙY CHỈNH (TÊN MIỀN • IP/CIDR • KEYWORD)"))
     bypassCard.addView(Ui.editText(
         ctx,
         config.bypassDomains,
-        "captive.apple.com, *.local",
+        "captive.apple.com, 103.28.0.0/16, keyword:bank",
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
     ) { value ->
         config.bypassDomains = value

@@ -195,9 +195,14 @@ jobs:
 
       - name: Verify & Prepare APK
         run: |
-          SRC="android/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$SRC" ]; then
-            echo "ERROR: APK not found at $SRC"
+          OUT_DIR="android/app/build/outputs/apk/release"
+          ls -lh "$OUT_DIR" || true
+          if [ -f "$OUT_DIR/app-universal-release.apk" ]; then
+            SRC="$OUT_DIR/app-universal-release.apk"
+          elif [ -f "$OUT_DIR/app-release.apk" ]; then
+            SRC="$OUT_DIR/app-release.apk"
+          else
+            echo "ERROR: Universal APK not found in $OUT_DIR"
             find android/app/build/outputs -maxdepth 5 || true
             exit 1
           fi
@@ -205,11 +210,22 @@ jobs:
           ls -lh ProxyanClient-Android.apk
           unzip -l ProxyanClient-Android.apk | grep -E "AndroidManifest.xml|lib/arm64-v8a/libgojni.so|lib/armeabi-v7a/libgojni.so|classes.dex" | head -n 12
 
+          if [ -f "$OUT_DIR/app-arm64-v8a-release.apk" ]; then
+            cp "$OUT_DIR/app-arm64-v8a-release.apk" ProxyanClient-Android-arm64-v8a.apk
+            ls -lh ProxyanClient-Android-arm64-v8a.apk
+            unzip -l ProxyanClient-Android-arm64-v8a.apk | grep -E "lib/arm64|lib/armeabi" | head -n 6
+          else
+            echo "ERROR: arm64-v8a split APK not found!"
+            exit 1
+          fi
+
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ProxyanClient-Android-APK
-          path: ProxyanClient-Android.apk
+          path: |
+            ProxyanClient-Android.apk
+            ProxyanClient-Android-arm64-v8a.apk
           retention-days: 30
 
   publish-release:
@@ -234,25 +250,26 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.4
-          name: "Proxyan Client v5.4 — 1 link cho cả iOS (TrollStore + Widget) & Android (APK + Hotspot Share)"
+          tag_name: v5.5
+          name: "Proxyan Client v5.5 — CIDR VN 1.274 dải + Quét Bug Host/Clean IP + Mux/XUDP + UDP Noise + Smart Auto-VPN + APK arm64 nhẹ"
           body: |
-            Bản phát hành hợp nhất **v5.4** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v5.5** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
-            - Android: `ProxyanClient-Android.apk` (arm64-v8a + armeabi-v7a, Android 7.0+)
+            - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
+            - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v5.4:**
-            - **Trạm phát VPN qua Hotspot / Wi-Fi LAN trên Android (2 trong 1)**: Bật 1 chạm mở cổng SOCKS5 (`:1080`) & HTTP (`:8080`) ngay trong Xray kèm mã QR để iPhone/Laptop quét xài chung đường truyền VPN + Spoof SNI + Fragment
-            - **Quick Settings Tile, Tốc độ trực tiếp trên Notification & Tắt tối ưu Pin 1 chạm** trên Android
-            - **iOS Home Screen Widget (Nhỏ & Vừa)**: Xem trạng thái VPN, máy chủ, IP/Quốc gia, tổng dung lượng và bấm Bật/Tắt hoặc Chọn node nhanh nhất ngay từ màn hình chính iPhone
-            - **Visual Node Editor & Spoof SNI riêng từng máy chủ**: Sửa trực tiếp Host/IP, Port, UUID/Password, Transport, TLS/Reality, SNI, WS Host/Path đồng bộ 2 chiều với link gốc; gắn Bug Host / Spoof SNI riêng cho từng node
-            - **Real Ping (HTTP 204) cho cả 8 giao thức**: Đo thông mạng thực tế xuyên qua cả SOCKS5 (có xác thực) & HTTP bên cạnh VLESS/VMess/Trojan/SS/HY2/WG
-            - **Auto-Failover Watchdog chạy ngầm**: Tự động chuyển sang máy chủ sống nhanh nhất (ưu tiên node đã Ghim ⭐) khi máy chủ hiện tại mất kết nối
-            - **Chuyển mạng Wi-Fi ↔ 4G mượt + DNS Bootstrap** trên cả Android và iOS
+            **Điểm mới nổi bật trên v5.5:**
+            - **Bỏ qua VN v5.5 với 1.274 dải CIDR IP Việt Nam (VNNIC/APNIC)** + hỗ trợ định tuyến IP/CIDR/từ khóa (`keyword:`, `full:`, `regexp:`)
+            - **Quét Bug Host 4G & IP Sạch Cloudflare 1 chạm**: Đo TLS :443 thực tế trên SIM/Wi-Fi hiện tại, áp SNI hoặc gắn riêng từng node / đổi IP node sạch
+            - **Tăng tốc Multiplex (Mux + XUDP Full-Cone NAT) & Gói mồi UDP Noise (chống bóp QUIC/HY2/WG)**
+            - **Smart Auto-VPN theo Wi-Fi/4G** (tự bật trên 4G, tự tắt trên Wi-Fi hoặc Wi-Fi tin cậy tự chọn)
+            - **Kiểm tra rò rỉ DNS & UDP STUN thực tế (RFC 5389)**
+            - **Tự cập nhật APK trong ứng dụng (Android) có thanh %** + tự chọn bản `arm64-v8a` nhẹ theo ABI thiết bị
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa
             dist/ProxyanClient-Android.apk
+            dist/ProxyanClient-Android-arm64-v8a.apk
           make_latest: true

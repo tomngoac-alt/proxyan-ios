@@ -68,7 +68,14 @@ public enum XrayBridge {
         "domain:shopeemobile.com",
         "domain:tikicdn.com",
         "domain:xanhsm.com",
-        "domain:ahamove.com"
+        "domain:ahamove.com",
+        "domain:vingroup.net",
+        "domain:vinfastauto.com",
+        "domain:vietjetair.com",
+        "domain:vietnamairlines.com",
+        "domain:garenanow.com",
+        "domain:vnggames.com",
+        "domain:zingplay.com"
     ]
 
     public static let httpModeVnExceptionDomains: [String] = [
@@ -85,7 +92,13 @@ public enum XrayBridge {
         "shopeemobile.com", "*.shopeemobile.com",
         "tikicdn.com", "*.tikicdn.com",
         "xanhsm.com", "*.xanhsm.com",
-        "ahamove.com", "*.ahamove.com"
+        "ahamove.com", "*.ahamove.com",
+        "vingroup.net", "*.vingroup.net",
+        "vinfastauto.com", "*.vinfastauto.com",
+        "vietjetair.com", "*.vietjetair.com",
+        "vietnamairlines.com", "*.vietnamairlines.com",
+        "garenanow.com", "*.garenanow.com",
+        "vnggames.com", "*.vnggames.com"
     ]
 
     public static func invoke(method: String, payload: [String: Any]? = nil) -> (success: Bool, data: Any?, error: String?) {
@@ -163,17 +176,95 @@ public enum XrayBridge {
         return s.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
     }
 
-    private static func normalizeDomainRuleList(_ rawItems: [String]) -> [String] {
-        var out: [String] = []
+    private static func isValidIpOrCidr(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        let parts = s.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.count == 1 {
+            let clean = String(parts[0]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return NetworkDiagnostics.isRawIPAddress(clean) ? clean : nil
+        } else if parts.count == 2 {
+            let ipPart = String(parts[0]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            guard let prefix = Int(parts[1]), NetworkDiagnostics.isRawIPAddress(ipPart) else { return nil }
+            let maxPrefix = ipPart.contains(":") ? 128 : 32
+            guard (0...maxPrefix).contains(prefix) else { return nil }
+            return "\(ipPart)/\(prefix)"
+        }
+        return nil
+    }
+
+    /// Parses user routing rules supporting plain domains, `keyword:`, `*wildcard*`, `full:`, `regexp:`, raw IPs, and CIDRs (`1.2.3.0/24`).
+    public static func parseSmartRoutingTargets(_ rawItems: [String]) -> (domains: [String], ips: [String]) {
+        var domains: [String] = []
+        var ips: [String] = []
+
         for raw in rawItems {
-            let cleaned = cleanDomainInput(raw)
+            let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { continue }
+            let lower = t.lowercased()
+
+            if lower.hasPrefix("ip:") {
+                let val = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                if let validIp = isValidIpOrCidr(val), !ips.contains(validIp) {
+                    ips.append(validIp)
+                }
+                continue
+            }
+            if let validIp = isValidIpOrCidr(t) {
+                if !ips.contains(validIp) { ips.append(validIp) }
+                continue
+            }
+            if lower.hasPrefix("keyword:") {
+                let kw = String(lower.dropFirst("keyword:".count)).trimmingCharacters(in: .whitespaces)
+                if !kw.isEmpty {
+                    let r = "keyword:\(kw)"
+                    if !domains.contains(r) { domains.append(r) }
+                }
+                continue
+            }
+            if lower.hasPrefix("full:") {
+                let d = cleanDomainInput(String(lower.dropFirst("full:".count)))
+                if !d.isEmpty {
+                    let r = "full:\(d)"
+                    if !domains.contains(r) { domains.append(r) }
+                }
+                continue
+            }
+            if lower.hasPrefix("regexp:") {
+                let rx = String(t.dropFirst("regexp:".count)).trimmingCharacters(in: .whitespaces)
+                if !rx.isEmpty {
+                    let r = "regexp:\(rx)"
+                    if !domains.contains(r) { domains.append(r) }
+                }
+                continue
+            }
+            if lower.hasPrefix("domain:") {
+                let d = cleanDomainInput(String(lower.dropFirst("domain:".count)))
+                if !d.isEmpty {
+                    let r = "domain:\(d)"
+                    if !domains.contains(r) { domains.append(r) }
+                }
+                continue
+            }
+            if lower.hasPrefix("*") && lower.hasSuffix("*") && lower.count >= 3 {
+                let kw = String(lower.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+                if !kw.isEmpty {
+                    let r = "keyword:\(kw)"
+                    if !domains.contains(r) { domains.append(r) }
+                }
+                continue
+            }
+
+            let cleaned = cleanDomainInput(t)
             guard !cleaned.isEmpty else { continue }
-            let rule = "domain:\(cleaned)"
-            if !out.contains(rule) {
-                out.append(rule)
+            if let validIp = isValidIpOrCidr(cleaned) {
+                if !ips.contains(validIp) { ips.append(validIp) }
+            } else {
+                let rule = "domain:\(cleaned)"
+                if !domains.contains(rule) { domains.append(rule) }
             }
         }
-        return out
+        return (domains, ips)
     }
 
     public static func buildRemoteDohServers(from rawList: [String]) -> [String] {
@@ -355,7 +446,11 @@ public enum XrayBridge {
         fragmentPackets: String = "tlshello",
         fragmentLength: String = "50-100",
         fragmentInterval: String = "10-20",
-        fragmentMaxSplit: String = ""
+        fragmentMaxSplit: String = "",
+        enableMux: Bool = false,
+        muxConcurrency: Int = 8,
+        enableUdpNoise: Bool = false,
+        udpNoiseLength: String = "16-64"
     ) {
         let proto = ((proxyOutbound["protocol"] as? String) ?? "").lowercased()
         var streamSettings = (proxyOutbound["streamSettings"] as? [String: Any]) ?? [:]
@@ -526,13 +621,59 @@ public enum XrayBridge {
             }
         }
 
-        // 5. Base TCP keepalive tuning
+        // 5. FinalMask UDP Noise (v5.5 — obfuscates QUIC / WireGuard / Hysteria2 / UDP flows against ISP DPI)
+        if enableUdpNoise {
+            let existingUdpMasks = ((streamSettings["finalmask"] as? [String: Any])?["udp"] as? [[String: Any]]) ?? []
+            let alreadyHasNoise = existingUdpMasks.contains { (($0["type"] as? String) ?? "") == "noise" }
+            if !alreadyHasNoise {
+                let cleanRand = parseFragmentRangeArray(udpNoiseLength, fallback: "16-64", ensureLastNonZero: true).first ?? "16-64"
+                mergeFinalMask(into: &streamSettings, adding: [
+                    "udp": [[
+                        "type": "noise",
+                        "settings": [
+                            "reset": "30-60",
+                            "noise": [[
+                                "rand": cleanRand,
+                                "randRange": "0-255",
+                                "delay": "5-15",
+                                "type": "array"
+                            ]]
+                        ]
+                    ]]
+                ])
+            }
+        }
+
+        // 6. Base TCP keepalive tuning
         var sockopt = (streamSettings["sockopt"] as? [String: Any]) ?? [:]
         sockopt["tcpNoDelay"] = true
         sockopt["tcpKeepAliveIdle"] = 45
         sockopt["tcpKeepAliveInterval"] = 15
         streamSettings["sockopt"] = sockopt
         proxyOutbound["streamSettings"] = streamSettings
+
+        // 7. Multiplex (mux.cool + XUDP Full-Cone NAT, safe with VLESS Vision)
+        if enableMux {
+            let muxSupportedProtos: Set<String> = ["vless", "vmess", "trojan", "shadowsocks"]
+            let muxIncompatibleNets: Set<String> = ["xhttp", "splithttp", "quic"]
+            if muxSupportedProtos.contains(proto) && !muxIncompatibleNets.contains(network) {
+                let safeConc = max(1, min(32, muxConcurrency))
+                var hasVisionFlow = false
+                if let settings = proxyOutbound["settings"] as? [String: Any],
+                   let vnext = settings["vnext"] as? [[String: Any]],
+                   let users = vnext.first?["users"] as? [[String: Any]],
+                   let flow = users.first?["flow"] as? String,
+                   !flow.trimmingCharacters(in: .whitespaces).isEmpty {
+                    hasVisionFlow = true
+                }
+                proxyOutbound["mux"] = [
+                    "enabled": true,
+                    "concurrency": hasVisionFlow ? -1 : safeConc,
+                    "xudpConcurrency": safeConc,
+                    "xudpProxyUDP443": "allow"
+                ]
+            }
+        }
     }
 
     public static func buildXrayConfig(
@@ -557,6 +698,10 @@ public enum XrayBridge {
         fragmentLength: String = "50-100",
         fragmentInterval: String = "10-20",
         fragmentMaxSplit: String = "",
+        enableMux: Bool = false,
+        muxConcurrency: Int = 8,
+        enableUdpNoise: Bool = false,
+        udpNoiseLength: String = "16-64",
         bootstrapHost: String? = nil,
         bootstrapIPs: [String] = [],
         isIPv6OnlyServer: Bool = false
@@ -584,7 +729,11 @@ public enum XrayBridge {
             fragmentPackets: fragmentPackets,
             fragmentLength: fragmentLength,
             fragmentInterval: fragmentInterval,
-            fragmentMaxSplit: fragmentMaxSplit
+            fragmentMaxSplit: fragmentMaxSplit,
+            enableMux: enableMux,
+            muxConcurrency: muxConcurrency,
+            enableUdpNoise: enableUdpNoise,
+            udpNoiseLength: udpNoiseLength
         )
 
         let directOutbound: [String: Any] = [
@@ -621,31 +770,52 @@ public enum XrayBridge {
 
         var rules: [[String: Any]] = []
 
-        var combinedBlocked: [String] = normalizeDomainRuleList(blockedDomains)
+        let parsedBlocked = parseSmartRoutingTargets(blockedDomains)
+        var combinedBlockedDomains = parsedBlocked.domains
         if blockAds {
-            for adRule in adDomainBlocklist where !combinedBlocked.contains(adRule) {
-                combinedBlocked.append(adRule)
+            for adRule in adDomainBlocklist where !combinedBlockedDomains.contains(adRule) {
+                combinedBlockedDomains.append(adRule)
             }
         }
-        if !combinedBlocked.isEmpty {
+        if !combinedBlockedDomains.isEmpty {
             rules.append([
                 "type": "field",
-                "domain": combinedBlocked,
+                "domain": combinedBlockedDomains,
+                "outboundTag": "block"
+            ])
+        }
+        if !parsedBlocked.ips.isEmpty {
+            rules.append([
+                "type": "field",
+                "ip": parsedBlocked.ips,
                 "outboundTag": "block"
             ])
         }
 
+        let parsedBypass = parseSmartRoutingTargets(bypassDomains)
         var domainRules: [String] = []
         if routingMode == .bypassVN {
             domainRules.append(contentsOf: vnDirectDomainRules)
         }
-        for rule in normalizeDomainRuleList(bypassDomains) where !domainRules.contains(rule) {
+        for rule in parsedBypass.domains where !domainRules.contains(rule) {
             domainRules.append(rule)
         }
         if !domainRules.isEmpty {
             rules.append([
                 "type": "field",
                 "domain": domainRules,
+                "outboundTag": "direct"
+            ])
+        }
+
+        var directIpRules: [String] = parsedBypass.ips
+        if routingMode == .bypassVN {
+            directIpRules.append(contentsOf: VnCidrRules.ipv4Cidrs)
+        }
+        if !directIpRules.isEmpty {
+            rules.append([
+                "type": "field",
+                "ip": directIpRules,
                 "outboundTag": "direct"
             ])
         }
@@ -783,7 +953,11 @@ public enum XrayBridge {
                 fragmentPackets: globalConfig?.fragmentPackets ?? "tlshello",
                 fragmentLength: globalConfig?.fragmentLength ?? "50-100",
                 fragmentInterval: globalConfig?.fragmentInterval ?? "10-20",
-                fragmentMaxSplit: globalConfig?.fragmentMaxSplit ?? ""
+                fragmentMaxSplit: globalConfig?.fragmentMaxSplit ?? "",
+                enableMux: globalConfig?.enableMux ?? false,
+                muxConcurrency: globalConfig?.muxConcurrency ?? 8,
+                enableUdpNoise: globalConfig?.enableUdpNoise ?? false,
+                udpNoiseLength: globalConfig?.udpNoiseLength ?? "16-64"
             )
             let pingCfg: [String: Any] = [
                 "log": ["loglevel": "none"],

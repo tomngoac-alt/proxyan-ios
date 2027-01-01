@@ -5,18 +5,29 @@ import android.os.Looper
 import android.util.Base64
 import org.json.JSONObject
 import java.io.InputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.security.SecureRandom
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 data class PublicIpInfo(val ip: String, val country: String, val isp: String)
 data class SubscriptionFetchOutput(val profiles: List<SavedProxyProfile>, val quota: SubscriptionQuota?, val suggestedName: String)
+data class DnsUdpCheckSummary(val dnsResolverText: String, val isDnsSafe: Boolean, val udpStatusText: String, val isUdpOk: Boolean)
+data class ScanCandidateItem(val target: String, val tag: String, val latencyMs: Int)
 
 sealed class ServiceStatus {
     data class Ok(val ms: Int) : ServiceStatus()
@@ -111,7 +122,7 @@ object NetworkChecker {
                     val b64 = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     "Proxy-Authorization: Basic $b64\r\n"
                 } else ""
-                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.4\r\n${authHeader}Connection: close\r\n\r\n"
+                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.5\r\n${authHeader}Connection: close\r\n\r\n"
                 out.write(req.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -168,7 +179,7 @@ object NetworkChecker {
                     else -> return null
                 }
 
-                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.4\r\nConnection: close\r\n\r\n"
+                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.5\r\nConnection: close\r\n\r\n"
                 out.write(httpReq.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -200,7 +211,7 @@ object NetworkChecker {
                         requestMethod = "GET"
                         connectTimeout = timeoutMs
                         readTimeout = timeoutMs
-                        setRequestProperty("User-Agent", "Proxyan-Android/5.4")
+                        setRequestProperty("User-Agent", "Proxyan-Android/5.5")
                         setRequestProperty("Accept", "application/json,text/plain,*/*")
                     }
                     if (conn.responseCode in 200..299) {
@@ -290,6 +301,314 @@ object NetworkChecker {
             try { latch.await(7, TimeUnit.SECONDS) } catch (_: Throwable) {}
             val ordered = targets.mapIndexed { i, t -> results[i] ?: ServiceCheckItem(t.first, t.second, ServiceStatus.Unreachable) }
             runOnMain { callback(ordered) }
+        }
+    }
+
+    // MARK: - DNS Leak & Real RFC 5389 STUN UDP Test (v5.5)
+
+    fun probeStunUdpSync(timeoutMs: Int = 2600): Pair<Int, String>? {
+        val servers = listOf("stun.cloudflare.com" to 3478, "stun.l.google.com" to 19302)
+        val rng = SecureRandom()
+        for ((host, port) in servers) {
+            var ds: DatagramSocket? = null
+            try {
+                val addr = InetAddress.getByName(host)
+                ds = DatagramSocket()
+                ds.soTimeout = maxOf(600, timeoutMs)
+                val req = ByteArray(20)
+                req[0] = 0x00; req[1] = 0x01 // Binding Request
+                req[2] = 0x00; req[3] = 0x00 // Length 0
+                req[4] = 0x21; req[5] = 0x12; req[6] = 0xA4.toByte(); req[7] = 0x42 // Magic Cookie
+                val txId = ByteArray(12)
+                rng.nextBytes(txId)
+                System.arraycopy(txId, 0, req, 8, 12)
+
+                val startNs = System.nanoTime()
+                ds.send(DatagramPacket(req, req.size, addr, port))
+                val respBuf = ByteArray(256)
+                val respPkt = DatagramPacket(respBuf, respBuf.size)
+                ds.receive(respPkt)
+                val got = respPkt.length
+                if (got < 20 || respBuf[0].toInt() != 0x01 || respBuf[1].toInt() != 0x01) continue
+                var txMatch = true
+                for (i in 0 until 12) {
+                    if (respBuf[8 + i] != txId[i]) {
+                        txMatch = false
+                        break
+                    }
+                }
+                if (!txMatch) continue
+                val rttMs = maxOf(1, ((System.nanoTime() - startNs) / 1_000_000L).toInt())
+                val msgLen = minOf(got - 20, ((respBuf[2].toInt() and 0xFF) shl 8) or (respBuf[3].toInt() and 0xFF))
+                var offset = 20
+                var mapped = "UDP OK"
+                while (offset + 4 <= 20 + msgLen) {
+                    val aType = ((respBuf[offset].toInt() and 0xFF) shl 8) or (respBuf[offset + 1].toInt() and 0xFF)
+                    val aLen = ((respBuf[offset + 2].toInt() and 0xFF) shl 8) or (respBuf[offset + 3].toInt() and 0xFF)
+                    val vStart = offset + 4
+                    if (vStart + aLen <= got) {
+                        if (aType == 0x0020 && aLen >= 8 && (respBuf[vStart + 1].toInt() and 0xFF) == 0x01) {
+                            val xPort = (((respBuf[vStart + 2].toInt() and 0xFF) shl 8) or (respBuf[vStart + 3].toInt() and 0xFF)) xor 0x2112
+                            val b1 = (respBuf[vStart + 4].toInt() and 0xFF) xor 0x21
+                            val b2 = (respBuf[vStart + 5].toInt() and 0xFF) xor 0x12
+                            val b3 = (respBuf[vStart + 6].toInt() and 0xFF) xor 0xA4
+                            val b4 = (respBuf[vStart + 7].toInt() and 0xFF) xor 0x42
+                            mapped = "$b1.$b2.$b3.$b4:$xPort"
+                            break
+                        } else if (aType == 0x0001 && aLen >= 8 && (respBuf[vStart + 1].toInt() and 0xFF) == 0x01) {
+                            val mPort = ((respBuf[vStart + 2].toInt() and 0xFF) shl 8) or (respBuf[vStart + 3].toInt() and 0xFF)
+                            val b1 = respBuf[vStart + 4].toInt() and 0xFF
+                            val b2 = respBuf[vStart + 5].toInt() and 0xFF
+                            val b3 = respBuf[vStart + 6].toInt() and 0xFF
+                            val b4 = respBuf[vStart + 7].toInt() and 0xFF
+                            mapped = "$b1.$b2.$b3.$b4:$mPort"
+                        }
+                    }
+                    offset = vStart + ((aLen + 3) and -4)
+                }
+                return rttMs to mapped
+            } catch (_: Throwable) {
+            } finally {
+                try { ds?.close() } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
+    fun checkDnsLeakAndUdp(
+        isVpnConnected: Boolean,
+        routingMode: RoutingMode,
+        callback: (DnsUdpCheckSummary) -> Unit
+    ) {
+        ioPool.execute {
+            val latch = CountDownLatch(2)
+            var dnsText = "Không xác định được máy chủ DNS"
+            var dnsSafe = false
+            var udpText = "✕ UDP không thông (bị chặn hoặc đang tắt UDP)"
+            var udpOk = false
+
+            Thread {
+                try {
+                    val rng = SecureRandom()
+                    val rndBytes = ByteArray(8)
+                    rng.nextBytes(rndBytes)
+                    val hex = rndBytes.joinToString("") { "%02x".format(it) }
+                    var resolved = false
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL("https://$hex.edns.ip-api.com/json").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 4500
+                            readTimeout = 4500
+                            setRequestProperty("User-Agent", "Proxyan-Android/5.5")
+                        }
+                        if (conn.responseCode in 200..299) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val dnsObj = JSONObject(body).optJSONObject("dns")
+                            val ip = dnsObj?.optString("ip", "") ?: ""
+                            val geo = dnsObj?.optString("geo", "") ?: ""
+                            if (ip.isNotEmpty()) {
+                                val lower = geo.lowercase(Locale.US)
+                                val isVn = lower.contains("vietnam") || lower.contains("viet nam") ||
+                                    lower.contains("viettel") || lower.contains("vnpt") ||
+                                    lower.contains("fpt") || lower.contains("mobifone")
+                                if (isVpnConnected && routingMode == RoutingMode.GLOBAL && isVn) {
+                                    dnsSafe = false
+                                    dnsText = "⚠ Cảnh báo lộ DNS VN: $ip ($geo)"
+                                } else {
+                                    dnsSafe = true
+                                    dnsText = "✓ DNS: $ip${if (geo.isEmpty()) "" else " • $geo"}"
+                                }
+                                resolved = true
+                            }
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { conn?.disconnect() } catch (_: Throwable) {}
+                    }
+
+                    if (!resolved) {
+                        var fbConn: HttpURLConnection? = null
+                        try {
+                            fbConn = (URL("https://1.1.1.1/cdn-cgi/trace").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 4000
+                                readTimeout = 4000
+                            }
+                            if (fbConn.responseCode in 200..299) {
+                                val txt = fbConn.inputStream.bufferedReader().use { it.readText() }
+                                var colo = ""
+                                var loc = ""
+                                for (l in txt.split("\n")) {
+                                    if (l.startsWith("colo=")) colo = l.substring(5).trim()
+                                    if (l.startsWith("loc=")) loc = l.substring(4).trim()
+                                }
+                                if (colo.isNotEmpty()) {
+                                    dnsSafe = true
+                                    dnsText = "✓ DNS Cloudflare Edge ($colo${if (loc.isEmpty()) "" else " • $loc"})"
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            try { fbConn?.disconnect() } catch (_: Throwable) {}
+                        }
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }.start()
+
+            Thread {
+                try {
+                    val stun = probeStunUdpSync(2600)
+                    if (stun != null) {
+                        udpOk = true
+                        udpText = "✓ UDP thông (${stun.first} ms • ${stun.second})"
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }.start()
+
+            try { latch.await(6, TimeUnit.SECONDS) } catch (_: Throwable) {}
+            runOnMain { callback(DnsUdpCheckSummary(dnsText, dnsSafe, udpText, udpOk)) }
+        }
+    }
+
+    // MARK: - 4G Bug Host & Cloudflare Clean IP Scanner (v5.5)
+
+    private val defaultVnBugHosts = listOf(
+        "www.speedtest.com" to "Speedtest",
+        "m.tiktok.com" to "TikTok",
+        "v16-webapp.tiktok.com" to "TikTok CDN",
+        "m.youtube.com" to "YouTube",
+        "i.ytimg.com" to "YouTube CDN",
+        "zalo.me" to "Zalo",
+        "chat.zalo.me" to "Zalo Chat",
+        "dl.kgvn.garenanow.com" to "Liên Quân",
+        "cdn.vn.garenanow.com" to "Garena CDN",
+        "m.facebook.com" to "Facebook",
+        "tv360.vn" to "Viettel TV360",
+        "vietteltelecom.vn" to "Viettel",
+        "vnpt.com.vn" to "VNPT",
+        "zingmp3.vn" to "ZingMP3",
+        "shopeemobile.com" to "Shopee",
+        "cdnjs.cloudflare.com" to "Cloudflare JS"
+    )
+
+    private val sampleCloudflareCleanIps = listOf(
+        "104.16.132.229", "104.17.112.188", "104.18.22.45", "104.18.38.120",
+        "104.19.144.82", "104.21.16.95", "104.21.48.201", "104.26.10.78",
+        "172.64.80.1", "172.64.150.42", "172.66.40.115", "172.67.72.164",
+        "172.67.180.55", "162.159.36.1", "162.159.135.42", "162.159.152.4",
+        "188.114.96.3", "188.114.97.3", "1.1.1.1", "1.0.0.1"
+    )
+
+    fun scanBugHosts(callback: (List<ScanCandidateItem>) -> Unit) {
+        ioPool.execute {
+            val found = Collections.synchronizedList(mutableListOf<ScanCandidateItem>())
+            val pool = Executors.newFixedThreadPool(6)
+            val latch = CountDownLatch(defaultVnBugHosts.size)
+            val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+
+            for ((host, tag) in defaultVnBugHosts) {
+                pool.execute {
+                    var rawSock: Socket? = null
+                    var sslSock: SSLSocket? = null
+                    try {
+                        rawSock = Socket()
+                        try { ProxyVpnService.protectSocket(rawSock) } catch (_: Throwable) {}
+                        rawSock.soTimeout = 2400
+                        val startNs = System.nanoTime()
+                        rawSock.connect(InetSocketAddress(host, 443), 2200)
+                        sslSock = (sslFactory.createSocket(rawSock, host, 443, true) as SSLSocket).apply {
+                            soTimeout = 2400
+                            try {
+                                val params: SSLParameters = sslParameters
+                                params.serverNames = listOf(SNIHostName(host))
+                                sslParameters = params
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        sslSock.startHandshake()
+                        val ms = maxOf(1, ((System.nanoTime() - startNs) / 1_000_000L).toInt())
+                        found.add(ScanCandidateItem(host, tag, ms))
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { sslSock?.close() } catch (_: Throwable) {}
+                        try { rawSock?.close() } catch (_: Throwable) {}
+                        latch.countDown()
+                    }
+                }
+            }
+            try { latch.await(8, TimeUnit.SECONDS) } catch (_: Throwable) {}
+            pool.shutdownNow()
+            val sorted = found.toList().sortedBy { it.latencyMs }
+            runOnMain { callback(sorted) }
+        }
+    }
+
+    fun scanCloudflareCleanIps(callback: (List<ScanCandidateItem>) -> Unit) {
+        ioPool.execute {
+            val found = Collections.synchronizedList(mutableListOf<ScanCandidateItem>())
+            val pool = Executors.newFixedThreadPool(6)
+            val latch = CountDownLatch(sampleCloudflareCleanIps.size)
+
+            for (ip in sampleCloudflareCleanIps) {
+                pool.execute {
+                    var sock443: Socket? = null
+                    try {
+                        sock443 = Socket()
+                        try { ProxyVpnService.protectSocket(sock443) } catch (_: Throwable) {}
+                        val startNs = System.nanoTime()
+                        sock443.connect(InetSocketAddress(ip, 443), 2000)
+                        val ms = maxOf(1, ((System.nanoTime() - startNs) / 1_000_000L).toInt())
+                        try { sock443.close() } catch (_: Throwable) {}
+                        sock443 = null
+
+                        val colo = fetchCloudflareColoDirect(ip) ?: "CF:443"
+                        found.add(ScanCandidateItem(ip, colo, ms))
+                    } catch (_: Throwable) {
+                    } finally {
+                        try { sock443?.close() } catch (_: Throwable) {}
+                        latch.countDown()
+                    }
+                }
+            }
+            try { latch.await(8, TimeUnit.SECONDS) } catch (_: Throwable) {}
+            pool.shutdownNow()
+            val sorted = found.toList().sortedBy { it.latencyMs }
+            runOnMain { callback(sorted) }
+        }
+    }
+
+    private fun fetchCloudflareColoDirect(ip: String): String? {
+        var s: Socket? = null
+        return try {
+            s = Socket()
+            try { ProxyVpnService.protectSocket(s) } catch (_: Throwable) {}
+            s.soTimeout = 1300
+            s.connect(InetSocketAddress(ip, 80), 1200)
+            val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan-Android/5.5\r\nConnection: close\r\n\r\n"
+            s.getOutputStream().write(req.toByteArray(Charsets.UTF_8))
+            s.getOutputStream().flush()
+            val buf = ByteArray(512)
+            val n = s.getInputStream().read(buf)
+            if (n > 0) {
+                val txt = String(buf, 0, n, Charsets.ISO_8859_1)
+                for (line in txt.split("\n")) {
+                    val clean = line.trim()
+                    if (clean.startsWith("colo=")) {
+                        val c = clean.substring(5).trim()
+                        if (c.isNotEmpty()) return c
+                    }
+                }
+            }
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { s?.close() } catch (_: Throwable) {}
         }
     }
 
@@ -417,13 +736,13 @@ object NetworkChecker {
             }
 
             try {
-                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.4")
+                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.5")
                 var text = first.first
                 var quota = first.second
                 val finalName = first.third
                 var results = if (text != null) parseSubscriptionText(text, subscriptionId, finalName) else emptyList()
                 if (results.isEmpty()) {
-                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.4")
+                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.5")
                     val secondText = second.first
                     if (secondText != null) {
                         text = secondText
@@ -486,7 +805,7 @@ class DownloadSpeedTester {
                 requestMethod = "GET"
                 connectTimeout = 6000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "Proxyan-Android/5.4")
+                setRequestProperty("User-Agent", "Proxyan-Android/5.5")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             activeConn = conn

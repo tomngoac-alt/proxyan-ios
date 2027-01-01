@@ -134,6 +134,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 fragmentLength: cfg.fragmentLength,
                 fragmentInterval: cfg.fragmentInterval,
                 fragmentMaxSplit: cfg.fragmentMaxSplit,
+                enableMux: cfg.enableMux,
+                muxConcurrency: cfg.muxConcurrency,
+                enableUdpNoise: cfg.enableUdpNoise,
+                udpNoiseLength: cfg.udpNoiseLength,
                 bootstrapHost: host,
                 bootstrapIPs: bootstrapIPs,
                 isIPv6OnlyServer: isIPv6OnlyServer
@@ -303,7 +307,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return cfg.autoSpoofSni ? " +AutoSpoof" : ""
                 }()
                 let fragTag = cfg.enableTlsFragment ? " +Frag(\(cfg.fragmentPackets))" : ""
-                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)\(sniTag)\(fragTag)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
+                let muxTag = cfg.enableMux ? " +Mux(\(cfg.muxConcurrency))" : ""
+                let noiseTag = cfg.enableUdpNoise ? " +UDPNoise" : ""
+                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)\(sniTag)\(fragTag)\(muxTag)\(noiseTag)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
             } else {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }
@@ -693,6 +699,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 fragmentLength: nextCfg.fragmentLength,
                 fragmentInterval: nextCfg.fragmentInterval,
                 fragmentMaxSplit: nextCfg.fragmentMaxSplit,
+                enableMux: nextCfg.enableMux,
+                muxConcurrency: nextCfg.muxConcurrency,
+                enableUdpNoise: nextCfg.enableUdpNoise,
+                udpNoiseLength: nextCfg.udpNoiseLength,
                 bootstrapHost: cleanHost,
                 bootstrapIPs: bootstrapIPs,
                 isIPv6OnlyServer: isIPv6OnlyServer

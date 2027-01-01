@@ -445,18 +445,33 @@ fun MainActivity.buildSettingsTab(): View {
         setPadding(0, Ui.dp(ctx, 6), 0, 0)
     }
     upCard.addView(upStatusTv)
+    val upPb = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+        max = 1000
+        progressTintList = ColorStateList.valueOf(AppColors.EMERALD)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 12)).apply {
+            topMargin = Ui.dp(ctx, 6)
+        }
+        visibility = View.GONE
+    }
+    upCard.addView(upPb)
+    val upProgressTv = Ui.text(ctx, "", 11f, AppColors.CYAN, mono = true).apply {
+        setPadding(0, Ui.dp(ctx, 4), 0, 0)
+        visibility = View.GONE
+    }
+    upCard.addView(upProgressTv)
     val upActionTv = Ui.text(ctx, "", 12f, AppColors.CYAN).apply {
         setPadding(0, Ui.dp(ctx, 4), 0, 0)
     }
     upCard.addView(upActionTv)
     val upBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
-    Ui.addRowItem(upBtnRow, Ui.actionButton(ctx, "⬇ Tải APK mới", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
+    val dlApkBtn = Ui.actionButton(ctx, "⬇ Tải & Cài APK mới", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
         if (updateInfo != null) {
             openUpdateDownload()
         } else {
             openExternalUrl(ctx, "https://github.com/tomngoac-alt/proxyan-ios/releases")
         }
-    }, 1f)
+    }
+    Ui.addRowItem(upBtnRow, dlApkBtn, 1f)
     Ui.addRowItem(upBtnRow, Ui.actionButton(ctx, "🌐 Trang GitHub (iOS + Android)", AppColors.BLUE, heightDp = 36, textSizeSp = 11f) {
         val info = updateInfo
         if (info != null) {
@@ -470,9 +485,15 @@ fun MainActivity.buildSettingsTab(): View {
     fun updateUpdateUi() {
         upStatusTv.text = updateStatus
         upStatusTv.setTextColor(if (updateInfo != null) AppColors.EMERALD else AppColors.TEXT_SUB)
+        upPb.visibility = if (isDownloadingUpdate) View.VISIBLE else View.GONE
+        upPb.progress = (updateDownloadProgress.coerceIn(0.0, 1.0) * 1000).toInt()
+        upProgressTv.visibility = if (isDownloadingUpdate || updateDownloadBytesText.isNotEmpty()) View.VISIBLE else View.GONE
+        upProgressTv.text = updateDownloadBytesText
         upActionTv.text = updateActionMessage
         upActionTv.visibility = if (updateActionMessage.isNotEmpty()) View.VISIBLE else View.GONE
         checkBtn.text = if (isCheckingUpdate) "Đang kiểm tra..." else "🔄 Kiểm tra ngay"
+        dlApkBtn.text = if (isDownloadingUpdate) "■ Hủy tải APK" else "⬇ Tải & Cài đặt APK mới (Trong App)"
+        dlApkBtn.background = Ui.roundedBg(ctx, if (isDownloadingUpdate) AppColors.RED else AppColors.EMERALD, 9)
     }
     updateUpdateUi()
     liveUpdaters.add { updateUpdateUi() }

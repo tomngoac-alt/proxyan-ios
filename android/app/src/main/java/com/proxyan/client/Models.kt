@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.Base64
@@ -104,6 +105,26 @@ enum class SpoofSniMode(val raw: String) {
     }
 }
 
+enum class SmartAutoVpnMode(val raw: String) {
+    OFF("off"),
+    CELLULAR_ONLY("cellular_only"),
+    EXCEPT_TRUSTED_WIFI("except_trusted_wifi");
+
+    val displayName: String
+        get() = when (this) {
+            OFF -> "Tắt (Bật/tắt thủ công hoặc giữ On-Demand)"
+            CELLULAR_ONLY -> "📱 Tự bật khi ra 4G/5G • Tự tắt khi vào Wi-Fi"
+            EXCEPT_TRUSTED_WIFI -> "🏠 Luôn bật, trừ các Wi-Fi tin cậy bên dưới"
+        }
+
+    companion object {
+        fun fromRaw(v: String?): SmartAutoVpnMode {
+            val s = (v ?: "").lowercase(Locale.US)
+            return values().firstOrNull { it.raw == s } ?: OFF
+        }
+    }
+}
+
 data class ProxyConfigModel(
     var protocolType: ProxyProtocol = ProxyProtocol.SOCKS5,
     var rawUri: String = "",
@@ -135,7 +156,13 @@ data class ProxyConfigModel(
     var autoFailover: Boolean = false,
     var enableLanShare: Boolean = false,
     var lanShareSocksPort: Int = 1080,
-    var lanShareHttpPort: Int = 8080
+    var lanShareHttpPort: Int = 8080,
+    var enableMux: Boolean = false,
+    var muxConcurrency: Int = 8,
+    var enableUdpNoise: Boolean = false,
+    var udpNoiseLength: String = "16-64",
+    var smartAutoVpnMode: SmartAutoVpnMode = SmartAutoVpnMode.OFF,
+    var trustedWifiSsids: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("protocolType", protocolType.raw)
@@ -169,6 +196,12 @@ data class ProxyConfigModel(
         put("enableLanShare", enableLanShare)
         put("lanShareSocksPort", lanShareSocksPort)
         put("lanShareHttpPort", lanShareHttpPort)
+        put("enableMux", enableMux)
+        put("muxConcurrency", muxConcurrency)
+        put("enableUdpNoise", enableUdpNoise)
+        put("udpNoiseLength", udpNoiseLength)
+        put("smartAutoVpnMode", smartAutoVpnMode.raw)
+        put("trustedWifiSsids", trustedWifiSsids)
     }
 
     fun copyConfig(): ProxyConfigModel = fromJson(toJson())
@@ -189,6 +222,10 @@ data class ProxyConfigModel(
             fragmentLength.trim() != other.fragmentLength.trim() ||
             fragmentInterval.trim() != other.fragmentInterval.trim() ||
             fragmentMaxSplit.trim() != other.fragmentMaxSplit.trim() ||
+            enableMux != other.enableMux ||
+            muxConcurrency != other.muxConcurrency ||
+            enableUdpNoise != other.enableUdpNoise ||
+            udpNoiseLength.trim() != other.udpNoiseLength.trim() ||
             blockedDomains.trim() != other.blockedDomains.trim() ||
             dnsServer.trim() != other.dnsServer.trim() ||
             mtu != other.mtu ||
@@ -196,7 +233,9 @@ data class ProxyConfigModel(
             autoFailover != other.autoFailover ||
             enableLanShare != other.enableLanShare ||
             lanShareSocksPort != other.lanShareSocksPort ||
-            lanShareHttpPort != other.lanShareHttpPort
+            lanShareHttpPort != other.lanShareHttpPort ||
+            smartAutoVpnMode != other.smartAutoVpnMode ||
+            trustedWifiSsids.trim() != other.trustedWifiSsids.trim()
     }
 
     fun toShareLink(name: String? = null): String {
@@ -246,7 +285,13 @@ data class ProxyConfigModel(
                 autoFailover = o.optBoolean("autoFailover", false),
                 enableLanShare = o.optBoolean("enableLanShare", false),
                 lanShareSocksPort = o.optInt("lanShareSocksPort", 1080).coerceIn(1024, 65535),
-                lanShareHttpPort = o.optInt("lanShareHttpPort", 8080).coerceIn(1024, 65535)
+                lanShareHttpPort = o.optInt("lanShareHttpPort", 8080).coerceIn(1024, 65535),
+                enableMux = o.optBoolean("enableMux", false),
+                muxConcurrency = o.optInt("muxConcurrency", 8).coerceIn(1, 32),
+                enableUdpNoise = o.optBoolean("enableUdpNoise", false),
+                udpNoiseLength = o.optString("udpNoiseLength", "16-64"),
+                smartAutoVpnMode = SmartAutoVpnMode.fromRaw(o.optString("smartAutoVpnMode", "off")),
+                trustedWifiSsids = o.optString("trustedWifiSsids", "")
             )
         }
     }
@@ -405,7 +450,7 @@ data class SubscriptionGroup(
 }
 
 data class ProxyanBackupPayload(
-    val version: String = "5.4",
+    val version: String = "5.5",
     val exportedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     val config: ProxyConfigModel,
     val profiles: List<SavedProxyProfile>,
@@ -926,6 +971,19 @@ object NetworkDiagnostics {
         }
     }
 
+    @Suppress("DEPRECATION")
+    fun currentConnectedWifiSsid(context: Context): String? {
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
+            val raw = wm.connectionInfo?.ssid?.trim() ?: return null
+            val unquoted = raw.removeSurrounding("\"")
+            if (unquoted.isEmpty() || unquoted.equals("<unknown ssid>", ignoreCase = true) || unquoted == "0x") null
+            else unquoted
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun isRawIPAddress(host: String): Boolean {
         val clean = host.trim().trim('[', ']', ' ')
         if (clean.isEmpty()) return false
@@ -1274,9 +1332,9 @@ object SharedStore {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.versionName ?: "5.4"
+            info.versionName ?: "5.5"
         } catch (_: Throwable) {
-            "5.4"
+            "5.5"
         }
     }
 }

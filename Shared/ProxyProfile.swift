@@ -91,6 +91,25 @@ public enum SpoofSniMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public enum SmartAutoVpnMode: String, Codable, CaseIterable, Identifiable {
+    case off = "off"
+    case cellularOnly = "cellular_only"
+    case exceptTrustedWifi = "except_trusted_wifi"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off:
+            return "Tắt (Bật/tắt thủ công hoặc luôn giữ On-Demand)"
+        case .cellularOnly:
+            return "📱 Tự bật khi ra 4G/5G • Tự tắt khi vào Wi-Fi"
+        case .exceptTrustedWifi:
+            return "🏠 Luôn bật, trừ các Wi-Fi tin cậy bên dưới"
+        }
+    }
+}
+
 public struct ProxyConfigModel: Codable, Equatable {
     public var protocolType: ProxyProtocol
     public var rawUri: String
@@ -125,6 +144,13 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var enableLanShare: Bool
     public var lanShareSocksPort: Int
     public var lanShareHttpPort: Int
+    // v5.5: Multiplex (mux/xudp), FinalMask UDP Noise, and Smart Wi-Fi/4G Auto-VPN
+    public var enableMux: Bool
+    public var muxConcurrency: Int
+    public var enableUdpNoise: Bool
+    public var udpNoiseLength: String
+    public var smartAutoVpnMode: SmartAutoVpnMode
+    public var trustedWifiSsids: String
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -157,7 +183,13 @@ public struct ProxyConfigModel: Codable, Equatable {
         autoFailover: Bool = false,
         enableLanShare: Bool = false,
         lanShareSocksPort: Int = 1080,
-        lanShareHttpPort: Int = 8080
+        lanShareHttpPort: Int = 8080,
+        enableMux: Bool = false,
+        muxConcurrency: Int = 8,
+        enableUdpNoise: Bool = false,
+        udpNoiseLength: String = "16-64",
+        smartAutoVpnMode: SmartAutoVpnMode = .off,
+        trustedWifiSsids: String = ""
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -190,6 +222,12 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.enableLanShare = enableLanShare
         self.lanShareSocksPort = lanShareSocksPort
         self.lanShareHttpPort = lanShareHttpPort
+        self.enableMux = enableMux
+        self.muxConcurrency = muxConcurrency
+        self.enableUdpNoise = enableUdpNoise
+        self.udpNoiseLength = udpNoiseLength
+        self.smartAutoVpnMode = smartAutoVpnMode
+        self.trustedWifiSsids = trustedWifiSsids
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -199,9 +237,10 @@ public struct ProxyConfigModel: Codable, Equatable {
         case enableTlsFragment, fragmentPackets, fragmentLength, fragmentInterval, fragmentMaxSplit
         case blockedDomains, autoRefreshSubsOnLaunch
         case nodeSpoofSni, autoFailover, enableLanShare, lanShareSocksPort, lanShareHttpPort
+        case enableMux, muxConcurrency, enableUdpNoise, udpNoiseLength, smartAutoVpnMode, trustedWifiSsids
     }
 
-    /// Backward-compatible decoder so v4.1/v5.0/v5.1/v5.2/v5.3 saved profiles upgrade seamlessly to v5.4
+    /// Backward-compatible decoder so v4.1/v5.0/v5.1/v5.2/v5.3/v5.4 saved profiles upgrade seamlessly to v5.5
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
@@ -236,6 +275,12 @@ public struct ProxyConfigModel: Codable, Equatable {
         enableLanShare = try c.decodeIfPresent(Bool.self, forKey: .enableLanShare) ?? false
         lanShareSocksPort = try c.decodeIfPresent(Int.self, forKey: .lanShareSocksPort) ?? 1080
         lanShareHttpPort = try c.decodeIfPresent(Int.self, forKey: .lanShareHttpPort) ?? 8080
+        enableMux = try c.decodeIfPresent(Bool.self, forKey: .enableMux) ?? false
+        muxConcurrency = max(1, min(32, try c.decodeIfPresent(Int.self, forKey: .muxConcurrency) ?? 8))
+        enableUdpNoise = try c.decodeIfPresent(Bool.self, forKey: .enableUdpNoise) ?? false
+        udpNoiseLength = try c.decodeIfPresent(String.self, forKey: .udpNoiseLength) ?? "16-64"
+        smartAutoVpnMode = try c.decodeIfPresent(SmartAutoVpnMode.self, forKey: .smartAutoVpnMode) ?? .off
+        trustedWifiSsids = try c.decodeIfPresent(String.self, forKey: .trustedWifiSsids) ?? ""
     }
 
     /// Checks if routing/tunnel/DPI/SNI rules differ between two configs (used to prompt 1-tap reconnect)
@@ -255,11 +300,17 @@ public struct ProxyConfigModel: Codable, Equatable {
             fragmentLength.trimmingCharacters(in: .whitespaces) != other.fragmentLength.trimmingCharacters(in: .whitespaces) ||
             fragmentInterval.trimmingCharacters(in: .whitespaces) != other.fragmentInterval.trimmingCharacters(in: .whitespaces) ||
             fragmentMaxSplit.trimmingCharacters(in: .whitespaces) != other.fragmentMaxSplit.trimmingCharacters(in: .whitespaces) ||
+            enableMux != other.enableMux ||
+            muxConcurrency != other.muxConcurrency ||
+            enableUdpNoise != other.enableUdpNoise ||
+            udpNoiseLength.trimmingCharacters(in: .whitespaces) != other.udpNoiseLength.trimmingCharacters(in: .whitespaces) ||
             blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) != other.blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) ||
             dnsServer.trimmingCharacters(in: .whitespaces) != other.dnsServer.trimmingCharacters(in: .whitespaces) ||
             mtu != other.mtu ||
             bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces) ||
-            autoFailover != other.autoFailover
+            autoFailover != other.autoFailover ||
+            smartAutoVpnMode != other.smartAutoVpnMode ||
+            trustedWifiSsids.trimmingCharacters(in: .whitespaces) != other.trustedWifiSsids.trimmingCharacters(in: .whitespaces)
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -442,7 +493,7 @@ public struct ProxyanBackupPayload: Codable {
     public let subscriptionGroups: [SubscriptionGroup]
 
     public init(
-        version: String = "5.4",
+        version: String = "5.5",
         exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
         config: ProxyConfigModel,
         profiles: [SavedProxyProfile],
@@ -1973,6 +2024,106 @@ public enum NetworkDiagnostics {
 
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000)
         return max(1, elapsedMs)
+    }
+
+    /// Real RFC 5389 STUN UDP round-trip test through the active network/tunnel (verifies UDP/QUIC/Gaming reachability & external UDP IP:Port).
+    public static func probeStunUdp(timeoutMs: Int = 2600) -> (rttMs: Int, mappedEndpoint: String)? {
+        let stunServers: [(host: String, port: Int)] = [
+            ("stun.cloudflare.com", 3478),
+            ("stun.l.google.com", 19302)
+        ]
+        for srv in stunServers {
+            if let res = probeSingleStun(host: srv.host, port: srv.port, timeoutMs: timeoutMs) {
+                return res
+            }
+        }
+        return nil
+    }
+
+    private static func probeSingleStun(host: String, port: Int, timeoutMs: Int) -> (rttMs: Int, mappedEndpoint: String)? {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        hints.ai_protocol = IPPROTO_UDP
+        var res: UnsafeMutablePointer<addrinfo>?
+        let portStr = String(port)
+        let gai = host.withCString { hPtr in
+            portStr.withCString { pPtr in
+                getaddrinfo(hPtr, pPtr, &hints, &res)
+            }
+        }
+        guard gai == 0, let ai = res else { return nil }
+        defer { freeaddrinfo(res) }
+
+        let fd = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        let clamped = max(500, timeoutMs)
+        var tv = timeval(tv_sec: Int(clamped / 1000), tv_usec: Int32((clamped % 1000) * 1000))
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        // Build 20-byte RFC 5389 STUN Binding Request
+        var req = [UInt8](repeating: 0, count: 20)
+        req[0] = 0x00
+        req[1] = 0x01 // Binding Request
+        req[2] = 0x00
+        req[3] = 0x00 // Length 0
+        req[4] = 0x21
+        req[5] = 0x12
+        req[6] = 0xA4
+        req[7] = 0x42 // Magic Cookie
+        for i in 8..<20 {
+            req[i] = UInt8.random(in: 0...255)
+        }
+
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let sent = req.withUnsafeBytes { rawBuf -> Int in
+            guard let base = rawBuf.baseAddress else { return -1 }
+            return sendto(fd, base, 20, 0, ai.pointee.ai_addr, ai.pointee.ai_addrlen)
+        }
+        guard sent == 20 else { return nil }
+
+        var resp = [UInt8](repeating: 0, count: 256)
+        let got = resp.withUnsafeMutableBytes { rawBuf -> Int in
+            guard let base = rawBuf.baseAddress else { return -1 }
+            return recv(fd, base, 256, 0)
+        }
+        guard got >= 20, resp[0] == 0x01, resp[1] == 0x01 else { return nil }
+        for i in 8..<20 where resp[i] != req[i] {
+            return nil
+        }
+
+        let rttMs = max(1, Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000))
+        let msgLen = min(got - 20, (Int(resp[2]) << 8) | Int(resp[3]))
+        var offset = 20
+        var mappedEndpoint = "UDP OK"
+
+        while offset + 4 <= 20 + msgLen {
+            let attrType = (Int(resp[offset]) << 8) | Int(resp[offset + 1])
+            let attrLen = (Int(resp[offset + 2]) << 8) | Int(resp[offset + 3])
+            let valStart = offset + 4
+            if valStart + attrLen <= got {
+                if attrType == 0x0020 && attrLen >= 8 && resp[valStart + 1] == 0x01 {
+                    // XOR-MAPPED-ADDRESS (IPv4)
+                    let xPort = ((Int(resp[valStart + 2]) << 8) | Int(resp[valStart + 3])) ^ 0x2112
+                    let b1 = resp[valStart + 4] ^ 0x21
+                    let b2 = resp[valStart + 5] ^ 0x12
+                    let b3 = resp[valStart + 6] ^ 0xA4
+                    let b4 = resp[valStart + 7] ^ 0x42
+                    mappedEndpoint = "\(b1).\(b2).\(b3).\(b4):\(xPort)"
+                    break
+                } else if attrType == 0x0001 && attrLen >= 8 && resp[valStart + 1] == 0x01 {
+                    // MAPPED-ADDRESS (IPv4)
+                    let mPort = (Int(resp[valStart + 2]) << 8) | Int(resp[valStart + 3])
+                    mappedEndpoint = "\(resp[valStart + 4]).\(resp[valStart + 5]).\(resp[valStart + 6]).\(resp[valStart + 7]):\(mPort)"
+                }
+            }
+            let padded = (attrLen + 3) & ~3
+            offset = valStart + padded
+        }
+        return (rttMs, mappedEndpoint)
     }
 }
 
