@@ -243,7 +243,7 @@ fun MainActivity.buildRoutingTab(): View {
             scanResultsBox.addView(Ui.text(ctx, "Kết quả Bug Host TLS :443 nhanh nhất:", 10.5f, AppColors.CYAN, bold = true).apply {
                 setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 4))
             })
-            for (item in bugHostResults.prefix(6)) {
+            for (item in bugHostResults.take(6)) {
                 val r = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -270,7 +270,7 @@ fun MainActivity.buildRoutingTab(): View {
             scanResultsBox.addView(Ui.text(ctx, "Kết quả IP Sạch Cloudflare mở cổng 443 nhanh nhất:", 10.5f, AppColors.EMERALD, bold = true).apply {
                 setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4))
             })
-            for (item in cleanIpResults.prefix(6)) {
+            for (item in cleanIpResults.take(6)) {
                 val r = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
