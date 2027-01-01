@@ -1,49 +1,18 @@
 {
   "app_overview": "Proxyan Client: app VPN/Proxy đa nền tảng (iOS TrollStore + Widget, Android APK). iOS: SwiftUI, NEPacketTunnelProvider, WidgetKit, libXray v26.12.31 (static libXray.a) + Tun2SocksKit. Android: Kotlin, VpnService TUN, libXray.aar v26.12.31. Repo: tomngoac-alt/proxyan-ios.",
   "released_version": {
+    "version": "5.5 (build 13)",
+    "release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.5",
+    "build": "run 53138175037, commit e83085da (thành công cả iOS + Android + release)",
+    "assets": "ProxyanClient-TrollStore.ipa/.tipa (24.44 MB), ProxyanClient-Android.apk (72.02 MB, arm64-v8a + armeabi-v7a), ProxyanClient-Android-arm64-v8a.apk (38.85 MB) đã tải ở thư mục gốc và xác minh",
+    "features": "Bỏ qua VN 1274 CIDR VN + định tuyến IP/CIDR/keyword, Quét Bug Host 4G & IP sạch Cloudflare 1 chạm, Mux + XUDP Full-Cone NAT, Gói mồi UDP Noise FinalMask, Smart Auto-VPN theo Wi-Fi/4G + Wi-Fi tin cậy, DNS leak + UDP STUN RFC5389 test, In-App Updater APK có thanh % tự chọn arm64-v8a, APK arm64 nhẹ ~38.85 MB, UI Android ngang iOS"
+  },
+  "previous_release": {
     "version": "5.4 (build 12)",
     "release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.4",
-    "build": "run 53126823591, commit 1bf69d32 (thành công); commit f2915ed5 = project_state v5.4",
-    "assets": "ProxyanClient-TrollStore.ipa/.tipa (24.34 MB), ProxyanClient-Android.apk (71.99 MB) đã tải ở thư mục gốc",
     "features": "Hotspot/LAN share + QR (Android), Quick Tile, tốc độ trên notification, tắt tối ưu pin, Wi-Fi/4G handover + DNS bootstrap, Auto-Failover, Visual Node Editor + Spoof SNI riêng từng node, Real Ping HTTP 204 (SOCKS5/HTTP), iOS Widget"
   },
-  "in_progress_v5_5": {
-    "status": "Đã hoàn tất toàn bộ code iOS + Android + workflow v5.5 (build 13), đang chuẩn bị push & build trên GitHub Actions.",
-    "chosen_items": "2 (CIDR VN), 3 (quét Bug Host/Clean IP CF), 4 (Mux/XUDP + FinalMask UDP Noise), 6 (DNS leak + STUN UDP test), 7 (APK arm64 nhẹ ~36MB), 8 (In-App Updater Android), 10 (định tuyến IP/CIDR/keyword + Smart Auto-VPN theo Wi-Fi/4G)",
-    "done_ios": [
-      "Shared/VnCidrRules.swift (1274 CIDR VN)",
-      "Shared/ProxyProfile.swift: SmartAutoVpnMode, config mới, probeStunUdp (STUN RFC5389)",
-      "Shared/XrayBridge.swift: parseSmartRoutingTargets, mux+xudp, finalmask.udp noise, CIDR VN trong bypassVN",
-      "PacketTunnel/PacketTunnelProvider.swift: truyền mux/noise, log tag",
-      "ProxyanClient/NetworkChecker.swift: checkDnsLeakAndUdp, scanBugHosts, scanCloudflareCleanIps",
-      "ProxyanClient/VPNManager.swift: On-Demand theo SmartAutoVpnMode, runDnsAndUdpCheck/runBugHostScan/runCleanIpScan",
-      "ProxyanClient/ContentView.swift: UI Mux/UDP Noise, Smart Auto-VPN, Scanner (Dùng SNI / Gắn Node / Đổi IP Node), nút DNS & UDP, ô nhập IP/CIDR/keyword",
-      "Version iOS đã nâng 5.5 build 13 (project.yml, 3 Info.plist, UpdateChecker)"
-    ],
-    "done_android": [
-      "VnCidrRules.kt (1274 CIDR VN)",
-      "Models.kt: SmartAutoVpnMode, config mới, currentConnectedWifiSsid, version fallback 5.5",
-      "XrayBridge.kt: parseSmartRoutingTargets, CIDR VN trong bypass, mux/xudp, UDP noise",
-      "NetworkChecker.kt: probeStunUdpSync, checkDnsLeakAndUdp, scanBugHosts, scanCloudflareCleanIps (đã sửa @Volatile trên local var)",
-      "ProxyanApp.kt: SmartAutoVpnWatcher; ProxyVpnService.kt: log mux/noise + BootReceiver gọi watcher",
-      "AndroidManifest: REQUEST_INSTALL_PACKAGES, ACCESS_WIFI_STATE, ACCESS_*_LOCATION",
-      "MainActivity.kt: mergingUserRules thêm 6 field mới, state + methods DNS/UDP + Scanner + apply BugHost/CleanIP + In-App Updater tải APK có thanh %, tự chọn arm64 theo ABI, FileProvider install + xin quyền unknown sources",
-      "HomeTab.kt: tag Mux/UDPNoise/SmartAuto + update banner có ProgressBar",
-      "RoutingTab.kt: note CIDR VN, thẻ Scanner Bug Host/Clean IP, thẻ Mux/XUDP & UDP Noise, thẻ Smart Auto-VPN + thêm Wi-Fi hiện tại, thẻ DNS & UDP Test, cập nhật hint IP/CIDR/keyword",
-      "SettingsTab.kt: cập nhật Update Card có ProgressBar + nút Tải & Cài đặt APK/Hủy tải",
-      "android/app/build.gradle.kts: versionName 5.5 / versionCode 13, splits ABI (arm64-v8a, armeabi-v7a, universalApk)"
-    ],
-    "done_workflow_docs": [
-      "Workflow build-ipa.yml: chuẩn bị cả APK universal và app-arm64-v8a-release.apk, release v5.5 kèm 4 asset",
-      "README.md: cập nhật mô tả v5.5"
-    ],
-    "todo": [
-      "Push code lên GitHub và theo dõi GitHub Actions build v5.5",
-      "Sửa lỗi biên dịch nếu có (Swift/Kotlin/Gradle)",
-      "Tải IPA/TIPA/APK v5.5 về thư mục gốc, xác minh cấu trúc, cập nhật project_full_history.json + project_state.json"
-    ]
-  },
-  "known_limits": "Chưa test thực tế v5.4/v5.5 trên máy Android thật và iPhone 7 Plus. Mux bị bỏ qua với xhttp/quic; VLESS Vision tự đặt TCP mux = -1. Per-App VPN và proxy chain/nhân bản node chưa làm.",
+  "known_limits": "Chưa test thực tế v5.5 trên máy Android thật và iPhone 7 Plus. Mux bị bỏ qua với xhttp/quic; VLESS Vision tự đặt TCP mux = -1. Per-App VPN và proxy chain/nhân bản node chưa làm.",
   "coding_rules": "Trả lời tiếng Việt, ngắn gọn. iOS 15.0, tunnelRemoteAddress 127.0.0.1, entitlements TROLLTROLL + codesign --sign - --generate-entitlement-der cho PacketTunnel.appex, ProxyanWidget.appex, ProxyanClient.app; không dùng info:/entitlements: trong project.yml; Widget không link libXray.a. Android: namespace com.proxyan.client, minSdk 24, giữ keystore proxyan-release.jks, không commit libXray.aar. Tăng version đồng bộ project.yml, 3 Info.plist, build.gradle.kts, tag trong workflow. Chỉ đẩy tài liệu dùng SKIP_CI=1; COMMIT_MSG env để đặt message.",
   "tools": {
     "gh_cli": "C:/Users/APC/.gemini/config/plugins/github/skills/github/scripts/gh.cmd",
@@ -51,8 +20,8 @@
     "gradle": "C:/Users/APC/.gradle/wrapper/dists/gradle-8.7-bin/.../gradle-8.7/bin/gradle.bat (máy chỉ có JDK 27 nên build cục bộ lỗi; dùng GitHub Actions JDK17)"
   },
   "next_steps": [
-    "Chạy upload_to_github.py để push v5.5 lên main và kích hoạt workflow",
-    "Theo dõi kết quả Actions, sửa lỗi biên dịch nếu có",
-    "Tải và xác minh các asset v5.5 (IPA, TIPA, APK, APK arm64-v8a), cập nhật lịch sử"
+    "Cài ProxyanClient-Android-arm64-v8a.apk v5.5 lên điện thoại Android, test Bỏ qua VN (CIDR), Quét Bug Host/Clean IP, Mux/UDP Noise, Smart Auto-VPN, DNS/UDP STUN test và In-App Updater",
+    "Cài ProxyanClient-TrollStore.tipa v5.5 lên iPhone 7 Plus để test đồng bộ cùng tính năng",
+    "Nếu có lỗi thực tế: gửi log (tab Cài đặt → Copy nhật ký), sửa rồi chạy upload_to_github.py (SKIP_CI=1 khi chỉ cập nhật tài liệu)"
   ]
 }
