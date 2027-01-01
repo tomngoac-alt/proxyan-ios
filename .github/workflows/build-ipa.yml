@@ -135,9 +135,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.2
-          name: "Proxyan Client iOS v5.2 (Magic V2Ray Spoof SNI & Anti-DPI Fragment + Speedtest + Backup/Shortcuts)"
-          body: "Bản v5.2 nâng cấp toàn diện: (1) Spoof SNI & Phân mảnh Firewall chống DPI kiểu Magic V2Ray trên nền Xray-core v26 (Tự động Spoof SNI, SNI giả tùy chỉnh + verifyPeerCertByName, FinalMask TCP Fragment tùy chỉnh packets/lengths/delays/maxSplit, tương thích link ?spoof= & ?fm= từ Magic V2Ray); (2) Mini Speedtest đo Mbps không đệm RAM + Test mở khóa Google/YouTube/TikTok/ChatGPT/Telegram 1 chạm; (3) Quản lý máy chủ Pro: Ghim yêu thích (⭐), tự gắn cờ quốc gia, dọn sạch node lỗi 1 chạm, tự làm mới Sub sau 12h; (4) Ô tự chặn tên miền riêng (+ Chặn cập nhật iOS); (5) Sao lưu/Khôi phục cấu hình file .json và tích hợp URL Scheme proxyan:// cho Phím tắt iOS (Shortcuts)."
+          tag_name: v5.2.1
+          name: "Proxyan Client iOS v5.2.1 (Bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong Cài đặt)"
+          body: "Bản v5.2.1 bổ sung thẻ bật nhanh Spoof SNI (Tự động & Tùy chỉnh kèm preset) và Phân mảnh chống DPI kiểu Magic V2Ray (FinalMask TCP Fragment với 3 preset Magic Chuẩn / Cắt sâu SNI / Nhẹ) ngay trong tab Cài đặt, đồng bộ 2 chiều với cấu hình chi tiết ở tab Quy tắc. Toàn bộ tính năng v5.2 vẫn giữ nguyên."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

@@ -2394,6 +2394,46 @@ private struct SettingsTabView: View {
         ("Đảo Bật / Tắt VPN", "proxyan://toggle")
     ]
 
+    private let magicSpoofPresets: [(label: String, domain: String)] = [
+        ("Speedtest", "www.speedtest.com"),
+        ("TikTok", "m.tiktok.com"),
+        ("YouTube", "m.youtube.com"),
+        ("Zalo", "zalo.me"),
+        ("Liên Quân", "dl.kgvn.garenanow.com"),
+        ("Facebook", "m.facebook.com")
+    ]
+
+    private var magicDpiSummary: String {
+        var parts: [String] = []
+        if config.enableSpoofSni && !config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+            parts.append("SNI giả: \(config.spoofSni)")
+        } else if config.autoSpoofSni {
+            parts.append("Tự động Spoof SNI")
+        }
+        if config.enableTlsFragment {
+            parts.append("Fragment: \(config.fragmentPackets) (\(config.fragmentLength))")
+        }
+        return parts.isEmpty ? "Đang tắt" : parts.joined(separator: " • ")
+    }
+
+    private func settingsFragChip(_ label: String, len: String, delay: String) -> some View {
+        let active = (config.fragmentLength == len)
+        return Button(action: {
+            config.fragmentLength = len
+            config.fragmentInterval = delay
+            SharedStore.saveConfig(config)
+        }) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+                .background(active ? AppTheme.emerald : AppTheme.pillDark)
+                .cornerRadius(7)
+        }
+    }
+
     var body: some View {
         ZStack {
             AppTheme.bgDark.ignoresSafeArea()
@@ -2421,6 +2461,87 @@ private struct SettingsTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoRefreshSubsOnLaunch) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // Magic V2Ray Spoof SNI & Anti-DPI Quick Card
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("SPOOF SNI & CHỐNG CHẶN DPI (MAGIC V2RAY)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        Toggle("Tự động Spoof SNI", isOn: $config.autoSpoofSni)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.autoSpoofSni) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("SNI giả tùy chỉnh (Spoof SNI / Bug Host 4G)", isOn: $config.enableSpoofSni)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableSpoofSni) { enabled in
+                                if enabled && config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    if !NetworkDiagnostics.isRawIPAddress(config.host) && config.host.contains(".") {
+                                        config.spoofSni = config.host
+                                    } else {
+                                        config.spoofSni = "www.speedtest.com"
+                                    }
+                                }
+                                SharedStore.saveConfig(config)
+                            }
+
+                        if config.enableSpoofSni {
+                            TextField("Tên miền SNI giả (vd: www.speedtest.com)", text: $config.spoofSni)
+                                .keyboardType(.URL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                                .onChange(of: config.spoofSni) { _ in SharedStore.saveConfig(config) }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(magicSpoofPresets, id: \.domain) { item in
+                                        let active = (XrayBridge.cleanDomainInput(config.spoofSni) == item.domain)
+                                        Button(action: {
+                                            config.spoofSni = item.domain
+                                            SharedStore.saveConfig(config)
+                                        }) {
+                                            Text(item.label)
+                                                .font(.system(size: 11, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(active ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                                .cornerRadius(7)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("Bật phân mảnh chống DPI (Anti-DPI Fragment)", isOn: $config.enableTlsFragment)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableTlsFragment) { _ in SharedStore.saveConfig(config) }
+
+                        if config.enableTlsFragment {
+                            HStack(spacing: 6) {
+                                settingsFragChip("Magic Chuẩn", len: "50-100", delay: "10-20")
+                                settingsFragChip("Cắt sâu SNI", len: "1-3, 10-20, 50-100", delay: "10-20")
+                                settingsFragChip("Nhẹ / Nhanh", len: "100-200", delay: "5-10")
+                            }
+                        }
+
+                        Text("Trạng thái: \(magicDpiSummary). Tinh chỉnh chi tiết (Phương thức Spoof, verifyPeerCertByName, packets 1-3, maxSplit) ở tab Quy tắc.")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)

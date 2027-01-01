@@ -1,37 +1,39 @@
 {
   "app_overview": "Proxyan Client iOS: app VPN/Proxy cài qua TrollStore (iPhone 7 Plus, iOS 15.8.8), giao diện kiểu Shadowrocket/Happ/v2RayTun. Kết nối tới Proxyan Android (hotspot SOCKS5/HTTP) và các node VLESS/VMess/Trojan/SS/Hysteria2/WireGuard. Công nghệ: SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (static libXray.a qua CGoInvoke, apiVersion 3), Tun2SocksKit (hev-socks5-tunnel, pin commit 40ec5b39), XcodeGen, build trên GitHub Actions macOS (repo tomngoac-alt/proxyan-ios).",
   "architecture_and_files": [
-    "project.yml - XcodeGen spec, iOS 15.0, v5.1 build 8; link libXray.a (-lXray -lresolv); INFOPLIST_FILE tường minh + excludes; KHÔNG dùng key info:/entitlements:",
-    ".github/workflows/build-ipa.yml - tải libXray ios-arm64, xcodegen, xcodebuild unsigned, verify NSExtension, ad-hoc codesign kèm entitlements XML+DER, đóng gói .ipa/.tipa, tạo release v5.1",
-    "Shared/ProxyProfile.swift - ProxyProtocol (8 loại), RoutingMode (global / bypassVN), ProxyConfigModel (decoder tương thích ngược, hasRoutingDiff), SavedProxyProfile (subscriptionId, groupName), SubscriptionGroup (quản lý đa gói Sub + tự migrate từ v4.1/v5.0), ClashYamlParser (giải mã Clash/Mihomo YAML flow & block thuần Swift), NetworkDiagnostics, SharedStore (App Group, có lock, log, lifetime traffic, RAM)",
-    "Shared/XrayBridge.swift - bọc CGoInvoke có NSLock; buildXrayConfig (socks-in 127.0.0.1:10808, DoH qua proxy, dns-out, bootstrap hosts chống DNS loop + tự chuyển UseIP cho server thuần IPv6, AdBlock Quốc tế + VN, chế độ Bypass VN <10 KB RAM không dùng geosite.dat, bypass domains/LAN, chặn UDP tùy chọn); pingBatch tối đa 5 node/lần",
-    "PacketTunnel/PacketTunnelProvider.swift - chế độ HTTP (NEProxySettings kèm exceptionList Bypass VN) / SOCKS5 / Xray; TUN dual-stack IPv4+IPv6; loại trừ IP server + subnet Wi-Fi; KVO theo dõi defaultPath tự xả kết nối chống treo khi chuyển Wi-Fi <-> 4G; chờ cổng Xray mở; YAML hev (max-session-count 140); message stats/reset_connections; DoT khi tắt UDP",
-    "PacketTunnel/Info.plist + PacketTunnel.entitlements - NSExtension packet-tunnel (v5.1 build 8); TROLLTROLL app-id/team-id, packet-tunnel-provider, group.com.proxyan.client",
-    "ProxyanClient/Info.plist + ProxyanClient.entitlements - App bundle (v5.1 build 8); TROLLTROLL entitlements, quyền Camera & LocalNetwork",
-    "ProxyanClient/VPNManager.swift - TelemetryModel tách riêng (tick 2s), activeTunnelConfig phát hiện thay đổi quy tắc chưa áp dụng, autoSelectBestNode (tự đo ping & chọn node nhanh nhất), kết nối/ngắt, đổi server chờ .disconnected thật, pingProfile/pingAll (TCP + Xray batch)",
-    "ProxyanClient/ContentView.swift - 3 tab (Trang chủ/Quy tắc/Cài đặt) tách subview chống lag; nút chuyển nhanh Toàn cục / Bỏ qua VN, nút Tự chọn node ping thấp nhất, lọc theo nhóm Thủ công / từng gói Sub, nút hiện mã QR từng server; banner Áp dụng ngay ở tab Quy tắc; modal quản lý đa gói Subscription (giữ nguyên 100% node thêm tay khi cập nhật Sub)",
-    "ProxyanClient/NetworkChecker.swift - TCP ping, IP công khai (ipwho.is + ipify), import Subscription hỗ trợ cả V2Ray/Base64 và Clash/Mihomo YAML (tự thử lại bằng Clash.Meta UA, đọc header profile-title & subscription-userinfo)",
-    "ProxyanClient/UpdateChecker.swift - kiểm tra GitHub release mới, cài 1 chạm qua TrollStore (apple-magnifier://) hoặc tải .ipa",
-    "ProxyanClient/QRScannerView.swift - quét QR bằng Camera + chọn ảnh chụp màn hình từ Thư viện (PHPickerViewController + CIDetector thu nhỏ ảnh chống văng RAM) + QRShareSheetView tạo/copy/lưu/chia sẻ ảnh mã QR sắc nét",
-    "ProxyanClient-TrollStore.ipa / .tipa - bản build v5.1 build 8 (~23.78 MB) đã tải về thư mục gốc",
-    "Script upload (ngoài dự án): C:/Users/APC/.gemini/antigravity/brain/24ff501d-0022-4141-9aa0-445eecbaebc1/scratch/upload_to_github.py - đẩy toàn bộ file lên repo và kích hoạt workflow"
+    "project.yml - XcodeGen spec, iOS 15.0, v5.2 build 9; link libXray.a (-lXray -lresolv); INFOPLIST_FILE tường minh + excludes; KHÔNG dùng key info:/entitlements:",
+    ".github/workflows/build-ipa.yml - tải libXray ios-arm64, xcodegen, xcodebuild unsigned, verify NSExtension, ad-hoc codesign kèm entitlements XML+DER, đóng gói .ipa/.tipa, tạo release v5.2",
+    "Shared/ProxyProfile.swift - ProxyProtocol (8 loại), RoutingMode (global / bypassVN), SpoofSniMode (tlsRecordSplit / tlsOnly / tlsAndHttpHost), ProxyConfigModel (autoSpoofSni, enableSpoofSni, spoofSni, spoofMode, verifyPeerCertByName, enableTlsFragment, fragmentPackets, fragmentLength, fragmentInterval, fragmentMaxSplit, blockedDomains, autoRefreshSubsOnLaunch; decoder tương thích ngược), CountryFlagDetector (tự trang trí cờ quốc gia theo tên/host), SavedProxyProfile (isPinned yêu thích, displayFlagAndName), SubscriptionGroup (đa gói Sub), ClashYamlParser, ProxyanBackupPayload + SharedStore.exportBackupData/importBackupData, NetworkDiagnostics, SharedStore",
+    "Shared/XrayBridge.swift - bọc CGoInvoke có NSLock; Magic V2Ray-compatible: parse link ?spoof= và ?fm=/?finalmask= (gộp FinalMask tcp/udp/quicParams), strip allowInsecure cũ + đổi verifyPeerCertInNames mảng sang verifyPeerCertByName chuỗi cho Xray v26; ưu tiên Spoof SNI: link ?spoof= -> thủ công enableSpoofSni+spoofSni -> autoSpoofSni (serverName = domain giả, verifyPeerCertByName giữ domain gốc + giả để xác thực chứng chỉ); REALITY hỗ trợ đổi serverName; override Host WS/HTTP khi non-TLS port 80 hoặc spoofMode .tlsAndHttpHost; firewall Fragment chuẩn Xray v26 streamSettings.finalmask.tcp [type=fragment, packets=tlshello/1-3, lengths Int32Range, delays, maxSplit] (mặc định 50-100 / 10-20; tự thêm cắt SNI 1-3,50-100 khi bật Spoof SNI mà chưa bật Fragment); chèn blockedDomains trước AdBlock/Bypass VN; pingBatch",
+    "PacketTunnel/PacketTunnelProvider.swift - chế độ HTTP (NEProxySettings kèm exceptionList Bypass VN) / SOCKS5 / Xray; TUN dual-stack IPv4+IPv6; loại trừ IP server + subnet Wi-Fi; KVO defaultPath tự xả kết nối; chờ cổng Xray mở; truyền thêm blockedDomains, spoofSni, verifyPeerCertByName, fragment* vào buildXrayConfig; log +Spoof/+AutoSpoof/+Frag; YAML hev; DoT khi tắt UDP",
+    "PacketTunnel/Info.plist + PacketTunnel.entitlements - NSExtension packet-tunnel (v5.2 build 9); TROLLTROLL app-id/team-id, packet-tunnel-provider, group.com.proxyan.client",
+    "ProxyanClient/Info.plist + ProxyanClient.entitlements - App bundle (v5.2 build 9) + CFBundleURLTypes scheme 'proxyan' cho iOS Shortcuts; TROLLTROLL entitlements, quyền Camera & LocalNetwork",
+    "ProxyanClient/VPNManager.swift - TelemetryModel tách riêng (tick 2s), activeTunnelConfig, autoSelectBestNode, kết nối/ngắt, pingProfile/pingAll (truyền globalConfig để test cả Spoof SNI/Fragment); trạng thái và phương thức Mini Speedtest (streaming) + kiểm tra mở dịch vụ (Google/YouTube/TikTok/ChatGPT/Telegram)",
+    "ProxyanClient/ContentView.swift - 3 tab (Trang chủ/Quy tắc/Cài đặt); thẻ Speedtest + kiểm tra ChatGPT/TikTok; ghim sao ⭐; nút 'Dọn (N)' node lỗi/chết không ghim; tự cập nhật Sub quá 12 giờ khi mở app; lọc theo nhóm; card Spoof SNI kiểu Magic V2Ray (Auto/Custom + preset + chế độ + verifyPeerCertByName); card Phân mảnh Firewall FinalMask (tlshello/1-3 + preset Magic Chuẩn/Cắt sâu SNI/Nhẹ); card Tên miền tự chặn + nút '+ Chặn cập nhật iOS'; sao lưu/khôi phục JSON (file & clipboard + UIDocumentPicker); xử lý URL scheme proxyan:// (connect/disconnect/toggle/fast/mode/import)",
+    "ProxyanClient/NetworkChecker.swift - TCP ping, IP công khai, import Sub (V2Ray/Base64 + Clash/Mihomo YAML), DownloadSpeedTester (streaming Cloudflare/CacheFly 0 buffer), checkPopularServices (Google/YouTube/TikTok/ChatGPT/Telegram)",
+    "ProxyanClient/UpdateChecker.swift - kiểm tra GitHub release mới (v5.2 build 9), cài 1 chạm qua TrollStore (apple-magnifier://) hoặc tải .ipa",
+    "ProxyanClient/QRScannerView.swift - quét QR Camera + Thư viện ảnh (PHPickerViewController + CIDetector) + QRShareSheetView",
+    "ProxyanClient-TrollStore.ipa / .tipa - bản build v5.2 build 9 (~23.96 MB) đã tải về thư mục gốc",
+    "Script upload (ngoài dự án): C:/Users/APC/.gemini/antigravity/brain/24ff501d-0022-4141-9aa0-445eecbaebc1/scratch/upload_to_github.py - tính blob SHA cục bộ, chỉ đẩy file thay đổi kèm retry/timeout, kích hoạt workflow"
   ],
   "completed_features": [
     "Sửa lỗi 'permission denied' khi lưu cấu hình VPN trên TrollStore (entitlements TROLLTROLL + codesign XML/DER)",
     "Sửa lỗi tunnel không bật trên iOS 15.8.8 (NSExtension bị xóa, tunnelRemoteAddress phải là IP số 127.0.0.1)",
     "Hỗ trợ đầy đủ VLESS/VMess/Trojan/SS/Hysteria2/WireGuard qua Xray-core, cùng SOCKS5/HTTP tới Proxyan Android",
     "v5.0 audit & tối ưu: chống DNS loop, IPv6 dual-stack, sửa bật/tắt UDP ở chế độ Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa CGo/SharedStore chống race, ping theo lô giảm RAM",
-    "v5.1 nâng cấp tính năng & ổn định: (1) KVO defaultPath tự xả kết nối chống treo khi chuyển Wi-Fi <-> 4G, hỗ trợ server thuần IPv6, nút 'Áp dụng ngay' khi đổi Quy tắc, nút 'Tự chọn' máy chủ ping thấp nhất; (2) Định tuyến Thông minh Bỏ qua Web/Ngân hàng VN (.vn, VNeID, Zalo, MoMo...) <10 KB RAM + mở rộng AdBlock VN; (3) ClashYamlParser đọc trực tiếp gói Sub Clash/Mihomo YAML, quản lý nhiều gói Sub độc lập không xóa mất node thêm tay; (4) Quét QR từ ảnh trong Thư viện (PHPicker) và xuất/chia sẻ mã QR của từng máy chủ",
-    "Build v5.1 thành công (run 53104653689), đã tải về và xác minh IPA/TIPA có NSExtension cùng version 5.1 build 8"
+    "v5.1 nâng cấp tính năng & ổn định: KVO defaultPath chống treo chuyển mạng, server IPv6, nút 'Áp dụng ngay', nút 'Tự chọn' ping thấp nhất; Bypass VN + AdBlock VN <10 KB RAM; Clash YAML Multi-Sub; quét QR từ ảnh & xuất QR từng máy chủ",
+    "v5.2 nâng cấp: (1) Spoof SNI & Phân mảnh Firewall chống DPI kiểu Magic V2Ray (Auto/Custom Spoof SNI, verifyPeerCertByName, FinalMask tcp fragment tlshello/1-3 với preset 50-100/10-20, đọc ?spoof= & ?fm= trên link, chế độ đổi Host HTTP, tự cắt TLS record khi bật Spoof); (2) Mini Speedtest streaming 0 RAM + kiểm tra nhanh Google/YouTube/TikTok/ChatGPT/Telegram; (3) Ghim sao ⭐, tự gắn cờ quốc gia, 1-chạm 'Dọn node lỗi', tự cập nhật Sub quá 12h; (4) Tên miền tự chặn + '+ Chặn cập nhật iOS'; (5) Sao lưu/khôi phục JSON (file & clipboard); (6) iOS Shortcuts URL Scheme proxyan:// (connect/disconnect/toggle/fast/mode/import)",
+    "Build v5.2 thành công (run 53117149088), đã tải về và xác minh IPA/TIPA có NSExtension, version 5.2 build 9, URL scheme proxyan (~23.96 MB)"
   ],
   "current_task": {
-    "working_on": "Bàn giao bản v5.1 (Bypass VN + Clash YAML Multi-Sub + Chống treo đổi mạng + QR Thư viện ảnh)",
-    "exact_status": "Code v5.1 đã viết xong và build thành công ngay lần đầu (run 53104653689); IPA/TIPA v5.1 (build 8, ~23.78 MB) đã tải về thư mục gốc và phát hành tại https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.1. Sẵn sàng cài đặt và test thực tế trên iPhone 7 Plus.",
-    "known_bugs": "Chưa xác nhận thực tế trên iPhone 7 Plus các tính năng mới của v5.0/v5.1 (Bypass VN, tự hồi phục Wi-Fi/4G, Clash YAML Sub, Hysteria2/WireGuard). Chế độ HTTP nhẹ không có thống kê tốc độ (hiển thị --). Chưa làm tính năng chia sẻ cổng SOCKS5 qua mạng LAN (người dùng chưa chọn ở v5.1)."
+    "working_on": "Bàn giao bản v5.2 (Magic V2Ray Spoof SNI + Phân mảnh FinalMask, Speedtest, Kiểm tra dịch vụ, Ghim/Cờ/Dọn node tự động, Chặn miền tự động, Backup JSON, Shortcuts URL Scheme)",
+    "exact_status": "Code v5.2 đã viết xong và build thành công ngay lần đầu (run 53117149088, commit 85a53590); IPA/TIPA v5.2 (build 9, ~23.96 MB) đã tải về thư mục gốc và phát hành tại https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.2. Sẵn sàng cài đặt và test thực tế trên iPhone 7 Plus.",
+    "known_bugs": "Chưa xác nhận thực tế trên iPhone 7 Plus các tính năng mới của v5.1/v5.2. Trên iOS không có quyền root nên Spoof SNI dùng cơ chế chuẩn Xray/libXray (TLS serverName giả + verifyPeerCertByName + FinalMask tlshello record-split/HTTP Host) thay cho decoy222/low-ttl raw-socket chỉ chạy trên Linux/Android/Windows. Chế độ HTTP nhẹ không có thống kê tốc độ (hiển thị --). Chưa làm 'Cho phép mạng LAN' (người dùng chưa chọn)."
   },
   "next_steps": [
-    "Cài ProxyanClient-TrollStore.tipa (v5.1 build 8) qua TrollStore lên iPhone 7 Plus, test SOCKS5 Android, node VLESS/VMess, chế độ Bỏ qua VN, nhập Sub Clash YAML và quét QR từ ảnh chụp màn hình",
-    "Kiểm tra khả năng tự hồi phục khi tắt/bật Wi-Fi chuyển sang 4G và kiểm tra RAM tunnel ở trang chủ (phải dưới ~45 MB)",
+    "Cài ProxyanClient-TrollStore.tipa (v5.2 build 9) qua TrollStore lên iPhone 7 Plus, test Spoof SNI (Auto & Custom) với node bị chặn DPI/TikTok/ChatGPT và các preset Phân mảnh FinalMask (Magic Chuẩn 50-100 / Cắt sâu SNI 1-3,10-20,50-100 / Nhẹ 100-200)",
+    "Test Mini Speedtest, kiểm tra Google/YouTube/TikTok/ChatGPT/Telegram, nút '+ Chặn cập nhật iOS', ghép nối iOS Shortcuts với proxyan://fast hoặc proxyan://connect",
+    "Kiểm tra RAM tunnel (phải dưới ~45 MB), thử sao lưu/khôi phục JSON và chức năng ghim ⭐ / Dọn node lỗi",
     "Nếu có lỗi trên máy thật: copy Nhật ký trong tab Cài đặt gửi lại để sửa, rồi chạy upload_to_github.py và theo dõi bằng gh run watch"
   ],
   "coding_rules": "Trả lời bằng tiếng Việt. Giữ iOS 15.0 (không dùng API SwiftUI iOS 16+/17+), tunnelRemoteAddress luôn '127.0.0.1', giữ entitlements TROLLTROLL và bước ad-hoc codesign (--sign - --generate-entitlement-der) vì TrollStore cần để chạy VPN (không cần chứng chỉ Apple trả phí). Không dùng info:/entitlements: trong project.yml. Không link cùng lúc LibXray.xcframework và HevSocks5Tunnel.xcframework (trùng module.modulemap). Không nhúng geosite.dat/geoip.dat lớn vào PacketTunnel (vượt giới hạn 50 MB RAM Jetsam trên iPhone 7 Plus). Dữ liệu dùng chung qua SharedStore (App Group group.com.proxyan.client). Telemetry tần suất cao chỉ để trong TelemetryModel và subview nhỏ. Mọi lời gọi CGoInvoke đi qua XrayBridge (có khóa). Cập nhật @Published chỉ trên main thread. Tăng version ở project.yml, 2 Info.plist và tag release trong build-ipa.yml mỗi lần phát hành.",
@@ -42,13 +44,15 @@
       "Làm giống Happ/v2RayTun/Shadowrocket: hỗ trợ VLESS/VMess thay vì chỉ SOCKS5, thêm cấu hình VPN đầy đủ",
       "Giảm lag, thêm tự cập nhật/tải IPA mới",
       "Tìm toàn bộ lỗi, điểm yếu, lag và nâng cấp (v5.0); lưu ý không cần chứng chỉ ký vì dùng TrollStore",
-      "Đề xuất các nâng cấp mới và triển khai/build luôn bản v5.1 (chống treo Wi-Fi/4G, tự chọn node nhanh, nút Áp dụng ngay, Bypass VN + AdBlock VN, đa gói Sub + Clash YAML, quét QR từ ảnh & xuất QR)"
+      "Đề xuất các nâng cấp mới và triển khai/build luôn bản v5.1",
+      "Nâng cấp v5.2: Speedtest, kiểm tra dịch vụ, ghim/cờ/dọn node lỗi, chặn miền tự động, backup JSON, Shortcuts; riêng Spoof SNI và phân mảnh DPI làm giống Magic V2ray (không thêm Allow LAN)"
     ],
     "assistant_help": [
       "Dựng toàn bộ dự án Swift/XcodeGen và pipeline GitHub Actions tự build và phát hành IPA/TIPA",
       "Sửa lần lượt các lỗi quyền, entitlements, NSExtension, tunnelRemoteAddress, trùng modulemap, checksum SPM",
       "Tích hợp Xray-core (libXray) + Tun2SocksKit, giao diện 3 tab kiểu Shadowrocket",
-      "Phát hành v4.1 (giảm lag, tự cập nhật), v5.0 (audit toàn diện) và v5.1 (Bypass VN, Clash YAML Multi-Sub, chống treo đổi mạng, QR ảnh), tải sẵn IPA/TIPA mới nhất về máy"
+      "Nghiên cứu mã nguồn Magic V2Ray (vincentng295/Magic_V2Ray & Xray-core fork) để tích hợp Spoof SNI + FinalMask tcp fragment chuẩn Xray v26",
+      "Phát hành v4.1, v5.0, v5.1 và v5.2 (build 9), tải sẵn IPA/TIPA mới nhất về máy"
     ]
   }
 }
