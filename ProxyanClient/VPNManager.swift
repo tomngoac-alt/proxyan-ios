@@ -1,0 +1,284 @@
+import Combine
+import Foundation
+import NetworkExtension
+
+final class VPNManager: ObservableObject {
+    @Published var status: NEVPNStatus = .disconnected
+    @Published var speedUp: UInt64 = 0
+    @Published var speedDown: UInt64 = 0
+    @Published var sessionUp: UInt64 = 0
+    @Published var sessionDown: UInt64 = 0
+    @Published var lifetimeUp: UInt64 = SharedStore.lifetimeUp
+    @Published var lifetimeDown: UInt64 = SharedStore.lifetimeDown
+    @Published var connectedSeconds: Int = 0
+
+    @Published var pingMs: Int?
+    @Published var isPinging: Bool = false
+    @Published var publicIp: PublicIpInfo?
+    @Published var isCheckingIp: Bool = false
+    @Published var ipCheckError: String?
+
+    @Published var errorMessage: String?
+    @Published var infoBanner: String?
+    @Published var logText: String = SharedStore.readLogs()
+
+    private var manager: NETunnelProviderManager?
+    private var statusObserver: NSObjectProtocol?
+    private var statsTimer: Timer?
+    private var prevUp: UInt64 = 0
+    private var prevDown: UInt64 = 0
+    private var prevSampleDate: Date = Date()
+    private var localConnectStart: Date?
+
+    init() {
+        loadManager()
+        statusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notif in
+            guard let self = self,
+                  let conn = notif.object as? NEVPNConnection else { return }
+            let oldStatus = self.status
+            self.status = conn.status
+            self.refreshLogs()
+            self.refreshLifetime()
+
+            if conn.status == .connected {
+                if self.localConnectStart == nil {
+                    self.localConnectStart = Date()
+                }
+                self.startStatsPolling()
+                if oldStatus != .connected {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                        self?.checkPublicIp()
+                    }
+                }
+            } else if conn.status == .disconnected || conn.status == .invalid {
+                self.localConnectStart = nil
+                self.connectedSeconds = 0
+                self.stopStatsPolling()
+            }
+        }
+    }
+
+    deinit {
+        if let obs = statusObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        stopStatsPolling()
+    }
+
+    func loadManager() {
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let error = error {
+                    self.errorMessage = error.localizedDescription
+                    return
+                }
+                let existing = managers?.first(where: {
+                    ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == SharedStore.tunnelBundleId
+                })
+                self.manager = existing
+                self.status = existing?.connection.status ?? .disconnected
+                if self.status == .connected {
+                    if self.localConnectStart == nil {
+                        self.localConnectStart = Date()
+                    }
+                    self.startStatsPolling()
+                }
+            }
+        }
+    }
+
+    func toggle(config: ProxyConfigModel) {
+        errorMessage = nil
+        infoBanner = nil
+        if status == .connected || status == .connecting || status == .reasserting {
+            disconnect()
+        } else {
+            connect(config: config)
+        }
+    }
+
+    func connect(config: ProxyConfigModel) {
+        SharedStore.saveConfig(config)
+        let targetManager = manager ?? NETunnelProviderManager()
+        let proto = NETunnelProviderProtocol()
+        proto.providerBundleIdentifier = SharedStore.tunnelBundleId
+        proto.serverAddress = "\(config.host):\(config.port)"
+        proto.disconnectOnSleep = false
+
+        targetManager.protocolConfiguration = proto
+        targetManager.localizedDescription = "Proxyan v2.0"
+        targetManager.isEnabled = true
+
+        if config.onDemandKeepAlive {
+            let rule = NEOnDemandRuleConnect()
+            rule.interfaceTypeMatch = .any
+            targetManager.onDemandRules = [rule]
+            targetManager.isOnDemandEnabled = true
+        } else {
+            targetManager.onDemandRules = []
+            targetManager.isOnDemandEnabled = false
+        }
+
+        targetManager.saveToPreferences { [weak self] saveErr in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let saveErr = saveErr {
+                    self.errorMessage = "Lưu cấu hình VPN thất bại: \(saveErr.localizedDescription)"
+                    SharedStore.appendLog("LỖI lưu VPN: \(saveErr.localizedDescription)")
+                    self.refreshLogs()
+                    return
+                }
+                targetManager.loadFromPreferences { loadErr in
+                    DispatchQueue.main.async {
+                        if let loadErr = loadErr {
+                            self.errorMessage = loadErr.localizedDescription
+                            return
+                        }
+                        self.manager = targetManager
+                        do {
+                            self.prevUp = 0
+                            self.prevDown = 0
+                            self.sessionUp = 0
+                            self.sessionDown = 0
+                            self.connectedSeconds = 0
+                            self.localConnectStart = Date()
+                            self.prevSampleDate = Date()
+                            try targetManager.connection.startVPNTunnel()
+                        } catch {
+                            self.errorMessage = "Không thể bật VPN: \(error.localizedDescription)"
+                            SharedStore.appendLog("LỖI bật VPN: \(error.localizedDescription)")
+                            self.refreshLogs()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func disconnect() {
+        guard let mgr = manager else { return }
+        if mgr.isOnDemandEnabled {
+            mgr.isOnDemandEnabled = false
+            mgr.saveToPreferences { _ in
+                mgr.connection.stopVPNTunnel()
+            }
+        } else {
+            mgr.connection.stopVPNTunnel()
+        }
+        stopStatsPolling()
+    }
+
+    func runPing(host: String, port: Int) {
+        guard !isPinging else { return }
+        isPinging = true
+        pingMs = nil
+        NetworkChecker.measureTcpPing(host: host, port: port) { [weak self] ms in
+            guard let self = self else { return }
+            self.isPinging = false
+            self.pingMs = ms
+            if ms == nil {
+                self.errorMessage = "Không phản hồi TCP tại \(host):\(port) — hãy kiểm tra Proxyan trên Android đã bật chưa."
+            } else {
+                self.errorMessage = nil
+            }
+        }
+    }
+
+    func checkPublicIp() {
+        guard !isCheckingIp else { return }
+        isCheckingIp = true
+        ipCheckError = nil
+        NetworkChecker.fetchPublicIp { [weak self] result in
+            guard let self = self else { return }
+            self.isCheckingIp = false
+            switch result {
+            case .success(let info):
+                self.publicIp = info
+                self.ipCheckError = nil
+            case .failure:
+                self.ipCheckError = "Không tra được IP: lỗi mạng hoặc proxy chưa thông"
+            }
+        }
+    }
+
+    func resetLifetime() {
+        SharedStore.resetLifetimeTraffic()
+        SharedStore.appendLog("Đã đặt lại tổng dung lượng về 0")
+        refreshLifetime()
+        refreshLogs()
+    }
+
+    func refreshLogs() {
+        logText = SharedStore.readLogs(maxLines: 100)
+    }
+
+    func clearLogs() {
+        SharedStore.clearLogs()
+        refreshLogs()
+    }
+
+    func refreshLifetime() {
+        lifetimeUp = SharedStore.lifetimeUp
+        lifetimeDown = SharedStore.lifetimeDown
+    }
+
+    private func startStatsPolling() {
+        stopStatsPolling()
+        prevSampleDate = Date()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.tickSecond()
+        }
+    }
+
+    private func stopStatsPolling() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+        speedUp = 0
+        speedDown = 0
+    }
+
+    private func tickSecond() {
+        if let start = localConnectStart, status == .connected {
+            connectedSeconds = max(0, Int(Date().timeIntervalSince(start)))
+        }
+        pollExtensionStats()
+    }
+
+    private func pollExtensionStats() {
+        guard let session = manager?.connection as? NETunnelProviderSession,
+              status == .connected,
+              let msg = "stats".data(using: .utf8) else {
+            return
+        }
+        try? session.sendProviderMessage(msg) { [weak self] responseData in
+            guard let self = self,
+                  let data = responseData,
+                  let payload = try? JSONDecoder().decode(TunnelStatsPayload.self, from: data) else {
+                return
+            }
+            DispatchQueue.main.async {
+                let now = Date()
+                let elapsed = max(0.2, now.timeIntervalSince(self.prevSampleDate))
+                let dUp = payload.bytesUp >= self.prevUp ? (payload.bytesUp - self.prevUp) : 0
+                let dDown = payload.bytesDown >= self.prevDown ? (payload.bytesDown - self.prevDown) : 0
+
+                self.speedUp = UInt64(Double(dUp) / elapsed)
+                self.speedDown = UInt64(Double(dDown) / elapsed)
+                self.sessionUp = payload.bytesUp
+                self.sessionDown = payload.bytesDown
+                self.prevUp = payload.bytesUp
+                self.prevDown = payload.bytesDown
+                self.prevSampleDate = now
+                if payload.connectedAtEpoch > 0 {
+                    self.connectedSeconds = max(0, Int(now.timeIntervalSince1970 - payload.connectedAtEpoch))
+                }
+                self.refreshLifetime()
+            }
+        }
+    }
+}

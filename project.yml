@@ -1,0 +1,69 @@
+name: ProxyanClient
+options:
+  bundleIdPrefix: com.example.proxyan.ios
+  deploymentTarget:
+    iOS: "14.0"
+  xcodeVersion: "15.0"
+
+packages:
+  Tun2SocksKit:
+    url: https://github.com/EbrahimTahernejad/Tun2SocksKit.git
+    from: 5.20.0
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+
+targets:
+  ProxyanClient:
+    type: application
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: ProxyanClient
+      - path: Shared
+    info:
+      path: ProxyanClient/Info.plist
+    entitlements:
+      path: ProxyanClient/ProxyanClient.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.proxyan.ios
+        PRODUCT_NAME: ProxyanClient
+        INFOPLIST_FILE: ProxyanClient/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ProxyanClient/ProxyanClient.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
+    dependencies:
+      - target: PacketTunnel
+        embed: true
+
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: PacketTunnel
+      - path: Shared
+    info:
+      path: PacketTunnel/Info.plist
+    entitlements:
+      path: PacketTunnel/PacketTunnel.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.proxyan.ios.PacketTunnel
+        PRODUCT_NAME: PacketTunnel
+        INFOPLIST_FILE: PacketTunnel/Info.plist
+        CODE_SIGN_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
+        MARKETING_VERSION: "2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SKIP_INSTALL: YES
+    dependencies:
+      - package: Tun2SocksKit
+        product: Tun2SocksKit

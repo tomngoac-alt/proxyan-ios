@@ -1,0 +1,106 @@
+name: Build ProxyanClient TrollStore IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and ldid
+        run: |
+          brew install xcodegen ldid
+
+      - name: Ensure AppIcon PNG exists
+        run: |
+          if [ ! -f "ProxyanClient/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" ]; then
+            python3 scripts/generate_icon.py
+          fi
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+
+      - name: Build unsigned arm64 iOS App + PacketTunnel Extension
+        run: |
+          xcodebuild \
+            -project ProxyanClient.xcodeproj \
+            -scheme ProxyanClient \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Sign with TrollStore entitlements (ldid) & Package IPA / TIPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/ProxyanClient.app"
+          APPEX_PATH="$APP_PATH/PlugIns/PacketTunnel.appex"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: ProxyanClient.app not found!"
+            exit 1
+          fi
+
+          # Ad-hoc sign any embedded frameworks/dylibs first so iOS CoreTrust/TrollStore loads them cleanly
+          for FW_DIR in "$APP_PATH/Frameworks" "$APPEX_PATH/Frameworks"; do
+            if [ -d "$FW_DIR" ]; then
+              find "$FW_DIR" -name "*.framework" -maxdepth 1 | while read -r fw; do
+                fw_bin="$fw/$(basename "$fw" .framework)"
+                if [ -f "$fw_bin" ]; then
+                  ldid -S "$fw_bin"
+                fi
+              done
+              find "$FW_DIR" -name "*.dylib" -maxdepth 1 | while read -r dylib; do
+                ldid -S "$dylib"
+              done
+            fi
+          done
+
+          # Sign PacketTunnel extension binary first with networkextension + app-group entitlements
+          if [ -d "$APPEX_PATH" ]; then
+            ldid -SPacketTunnel/PacketTunnel.entitlements "$APPEX_PATH/PacketTunnel"
+          fi
+
+          # Sign main app binary with networkextension + app-group entitlements
+          ldid -SProxyanClient/ProxyanClient.entitlements "$APP_PATH/ProxyanClient"
+
+          # Package into standard TrollStore .ipa and .tipa
+          rm -rf Payload ProxyanClient-TrollStore.ipa ProxyanClient-TrollStore.tipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry ProxyanClient-TrollStore.ipa Payload
+          cp ProxyanClient-TrollStore.ipa ProxyanClient-TrollStore.tipa
+          ls -lh ProxyanClient-TrollStore.ipa ProxyanClient-TrollStore.tipa
+
+      - name: Upload TrollStore IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProxyanClient-TrollStore-IPA
+          path: |
+            ProxyanClient-TrollStore.ipa
+            ProxyanClient-TrollStore.tipa
+          retention-days: 30
+
+      - name: Publish Direct Download Release (IPA & TIPA)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0-latest
+          name: "Proxyan Client iOS v2.0 Pro (TrollStore)"
+          body: "Tải trực tiếp `ProxyanClient-TrollStore.ipa` hoặc `.tipa` và mở bằng TrollStore trên iPhone."
+          files: |
+            ProxyanClient-TrollStore.ipa
+            ProxyanClient-TrollStore.tipa
+          make_latest: true
