@@ -39,6 +39,39 @@ private func isActiveConfig(_ item: ProxyConfigModel, _ current: ProxyConfigMode
     return item.host == current.host && item.port == current.port
 }
 
+private func mergingUserRules(into target: ProxyConfigModel, from current: ProxyConfigModel) -> ProxyConfigModel {
+    var next = target
+    next.enableUdp = current.enableUdp
+    next.bypassLan = current.bypassLan
+    next.dnsServer = current.dnsServer
+    next.mtu = current.mtu
+    next.bypassDomains = current.bypassDomains
+    next.onDemandKeepAlive = current.onDemandKeepAlive
+    next.blockAds = current.blockAds
+    next.routingMode = current.routingMode
+    return next
+}
+
+private enum ContentAlert: Identifiable {
+    case resetTraffic
+    case deleteProfile(SavedProxyProfile)
+
+    var id: String {
+        switch self {
+        case .resetTraffic:
+            return "reset_traffic"
+        case .deleteProfile(let p):
+            return "del_profile_\(p.id.uuidString)"
+        }
+    }
+}
+
+private enum ServerGroupFilter: Equatable {
+    case all
+    case manual
+    case sub(UUID)
+}
+
 // MARK: - Root ContentView (only low-frequency VPNManager state observed here)
 
 struct ContentView: View {
@@ -47,6 +80,7 @@ struct ContentView: View {
     @StateObject private var updater = UpdateChecker()
     @State private var config: ProxyConfigModel = SharedStore.loadConfig()
     @State private var profiles: [SavedProxyProfile] = SharedStore.loadProfiles()
+    @State private var subGroups: [SubscriptionGroup] = SharedStore.loadSubscriptionGroups()
     @State private var selectedTab: Int = 0
 
     // Editor / Modal states
@@ -62,12 +96,16 @@ struct ContentView: View {
     @State private var editorError: String? = nil
 
     @State private var showQRScanner = false
+    @State private var qrShareProfile: SavedProxyProfile? = nil
+
     @State private var showSubSheet = false
-    @State private var subUrlText: String = SharedStore.savedSubUrl
+    @State private var subNameInput: String = ""
+    @State private var subUrlInput: String = ""
     @State private var subError: String? = nil
     @State private var isImportingSub = false
-    @State private var showResetAlert = false
-    @State private var pendingDeleteProfile: SavedProxyProfile? = nil
+    @State private var refreshingSubId: UUID? = nil
+
+    @State private var activeAlert: ContentAlert? = nil
     @State private var xrayVersionText: String = "Xray-core v26"
 
     var body: some View {
@@ -77,24 +115,35 @@ struct ContentView: View {
                 updater: updater,
                 config: $config,
                 profiles: $profiles,
-                xrayVersionText: xrayVersionText,
+                subGroups: subGroups,
+                isRefreshingSub: isImportingSub,
                 onAdd: { openEditor(for: nil) },
                 onSelect: { item in selectProfile(item) },
                 onEdit: { item in openEditor(for: item) },
-                onDelete: { item in pendingDeleteProfile = item },
+                onDelete: { item in activeAlert = .deleteProfile(item) },
                 onCopyLink: { item in
                     UIPasteboard.general.string = item.config.toShareLink(name: item.name)
                     vpn.infoBanner = "✓ Đã copy link cấu hình \(item.name)"
                 },
+                onShowProfileQR: { item in qrShareProfile = item },
                 onPingProfile: { item in vpn.pingProfile(item) },
-                onPingAll: { vpn.pingAll(profiles: profiles) },
+                onPingAll: { subset in vpn.pingAll(profiles: subset) },
+                onAutoSelectBest: { subset in autoSelectFastest(from: subset) },
+                onToggleRoutingMode: toggleRoutingModeQuick,
                 onAutoDetectAndroid: autoDetectAndroidHotspot,
                 onPaste: pasteFromClipboard,
                 onShowQR: { showQRScanner = true },
-                onShowSub: { subError = nil; showSubSheet = true },
-                onResetLifetime: { showResetAlert = true },
-                onClearLogs: { vpn.clearLogs() },
-                onResetConnections: { vpn.resetConnections() }
+                onShowSub: {
+                    subError = nil
+                    showSubSheet = true
+                },
+                onQuickRefreshSub: { groupId in
+                    if let grp = subGroups.first(where: { $0.id == groupId }) {
+                        refreshSubscriptionGroup(grp)
+                    } else {
+                        refreshAllSubscriptions()
+                    }
+                }
             )
             .tabItem {
                 Image(systemName: "bolt.shield.fill")
@@ -102,19 +151,27 @@ struct ContentView: View {
             }
             .tag(0)
 
-            RoutingTabView(config: $config, vpn: vpn)
-                .tabItem {
-                    Image(systemName: "arrow.triangle.branch")
-                    Text("Quy tắc")
+            RoutingTabView(
+                config: $config,
+                vpn: vpn,
+                onApplyNow: {
+                    vpn.switchAndReconnect(config: config)
+                    vpn.infoBanner = "↻ Đang kết nối lại để áp dụng Quy tắc mới..."
                 }
-                .tag(1)
+            )
+            .tabItem {
+                Image(systemName: "arrow.triangle.branch")
+                Text("Quy tắc")
+            }
+            .tag(1)
 
             SettingsTabView(
                 vpn: vpn,
                 updater: updater,
                 config: $config,
+                subGroups: subGroups,
                 xrayVersionText: xrayVersionText,
-                onResetLifetime: { showResetAlert = true },
+                onResetLifetime: { activeAlert = .resetTraffic },
                 onResetConnections: { vpn.resetConnections() }
             )
             .tabItem {
@@ -154,7 +211,7 @@ struct ContentView: View {
         .sheet(isPresented: $showQRScanner) {
             ZStack(alignment: .topTrailing) {
                 QRScannerView { code in
-                    handleImportedUri(code, source: "QR")
+                    handleScannedOrPastedText(code, source: "QR")
                 }
                 Button(action: { showQRScanner = false }) {
                     Text("Đóng")
@@ -168,49 +225,82 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(item: $qrShareProfile) { item in
+            QRShareSheetView(profile: item) {
+                qrShareProfile = nil
+            }
+        }
         .sheet(isPresented: $showSubSheet) {
             SubscriptionModal(
-                subUrlText: $subUrlText,
+                subGroups: subGroups,
+                subNameInput: $subNameInput,
+                subUrlInput: $subUrlInput,
                 subError: $subError,
                 isImportingSub: isImportingSub,
+                refreshingSubId: refreshingSubId,
                 onClose: { showSubSheet = false },
-                onImport: runSubscriptionImport
+                onAddNew: addNewSubscription,
+                onRefreshOne: { grp in refreshSubscriptionGroup(grp) },
+                onRefreshAll: refreshAllSubscriptions,
+                onDeleteGroup: { grp in deleteSubscriptionGroup(grp) }
             )
         }
-        .alert(isPresented: $showResetAlert) {
-            Alert(
-                title: Text("Đặt lại tổng dung lượng?"),
-                message: Text("Bộ đếm tổng MB/GB tích lũy sẽ trở về 0."),
-                primaryButton: .destructive(Text("Đặt lại")) {
-                    vpn.resetLifetime()
-                },
-                secondaryButton: .cancel(Text("Hủy"))
-            )
-        }
-        .alert(item: $pendingDeleteProfile) { item in
-            Alert(
-                title: Text("Xóa máy chủ?"),
-                message: Text("Bạn có chắc muốn xóa \"\(item.name)\" khỏi danh sách?"),
-                primaryButton: .destructive(Text("Xóa")) {
-                    deleteProfile(item.id)
-                },
-                secondaryButton: .cancel(Text("Hủy"))
-            )
+        .alert(item: $activeAlert) { alertItem in
+            switch alertItem {
+            case .resetTraffic:
+                return Alert(
+                    title: Text("Đặt lại tổng dung lượng?"),
+                    message: Text("Bộ đếm tổng MB/GB tích lũy sẽ trở về 0."),
+                    primaryButton: .destructive(Text("Đặt lại")) {
+                        vpn.resetLifetime()
+                    },
+                    secondaryButton: .cancel(Text("Hủy"))
+                )
+            case .deleteProfile(let item):
+                return Alert(
+                    title: Text("Xóa máy chủ?"),
+                    message: Text("Bạn có chắc muốn xóa \"\(item.name)\" khỏi danh sách?"),
+                    primaryButton: .destructive(Text("Xóa")) {
+                        deleteProfile(item.id)
+                    },
+                    secondaryButton: .cancel(Text("Hủy"))
+                )
+            }
         }
     }
 
     // MARK: - Actions
 
-    private func selectProfile(_ item: SavedProxyProfile) {
-        var next = item.config
-        next.enableUdp = config.enableUdp
-        next.bypassLan = config.bypassLan
-        next.dnsServer = config.dnsServer
-        next.mtu = config.mtu
-        next.bypassDomains = config.bypassDomains
-        next.onDemandKeepAlive = config.onDemandKeepAlive
-        next.blockAds = config.blockAds
+    private func toggleRoutingModeQuick() {
+        config.routingMode = (config.routingMode == .global) ? .bypassVN : .global
+        SharedStore.saveConfig(config)
+        if vpn.status == .connected || vpn.status == .connecting {
+            vpn.switchAndReconnect(config: config)
+            vpn.infoBanner = "↻ Đang chuyển sang \(config.routingMode.shortLabel)..."
+        } else {
+            vpn.infoBanner = "✓ Chế độ định tuyến: \(config.routingMode.shortLabel)"
+        }
+    }
 
+    private func autoSelectFastest(from candidateProfiles: [SavedProxyProfile]) {
+        let pool = candidateProfiles.isEmpty ? profiles : candidateProfiles
+        vpn.autoSelectBestNode(from: pool) { best, ms in
+            let next = mergingUserRules(into: best.config, from: config)
+            config = next
+            SharedStore.saveConfig(config)
+            vpn.telemetry.activePingMs = ms
+            if vpn.status == .connected || vpn.status == .connecting {
+                vpn.switchAndReconnect(config: config)
+                vpn.infoBanner = "🚀 Đã chuyển sang máy chủ nhanh nhất: \(best.name) (\(ms) ms)"
+            } else {
+                vpn.connect(config: config)
+                vpn.infoBanner = "🚀 Tự chọn & kết nối: \(best.name) (\(ms) ms)"
+            }
+        }
+    }
+
+    private func selectProfile(_ item: SavedProxyProfile) {
+        let next = mergingUserRules(into: item.config, from: config)
         config = next
         SharedStore.saveConfig(config)
         if let cached = vpn.profilePings[item.id] {
@@ -292,7 +382,14 @@ struct ContentView: View {
 
         let savedProfile: SavedProxyProfile
         if let id = editingProfileId, let idx = profiles.firstIndex(where: { $0.id == id }) {
-            savedProfile = SavedProxyProfile(id: id, name: finalName, config: newCfg)
+            let old = profiles[idx]
+            savedProfile = SavedProxyProfile(
+                id: id,
+                name: finalName,
+                config: newCfg,
+                subscriptionId: old.subscriptionId,
+                groupName: old.groupName
+            )
             profiles[idx] = savedProfile
         } else {
             savedProfile = SavedProxyProfile(name: finalName, config: newCfg)
@@ -311,6 +408,7 @@ struct ContentView: View {
         profiles.removeAll { $0.id == id }
         SharedStore.saveProfiles(profiles)
         vpn.profilePings.removeValue(forKey: id)
+        recountSubGroupNodes()
     }
 
     private func autoDetectAndroidHotspot() {
@@ -349,94 +447,253 @@ struct ContentView: View {
             vpn.errorMessage = "Clipboard đang trống."
             return
         }
+        handleScannedOrPastedText(raw, source: "Clipboard")
+    }
+
+    private func handleScannedOrPastedText(_ raw: String, source: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            vpn.errorMessage = "Clipboard đang trống."
+            vpn.errorMessage = "\(source) đang trống."
             return
         }
 
-        // 1. Subscription URL detection (plain HTTPS/HTTP link with path)
+        // 1. Subscription URL detection (supports both V2Ray & Clash YAML URLs)
         if NetworkDiagnostics.isLikelySubscriptionURL(trimmed) {
-            subUrlText = trimmed
+            subUrlInput = trimmed
+            subNameInput = ""
             subError = nil
             showSubSheet = true
             return
         }
 
-        // 2. Single/multi share links or base64 subscription blob pasted directly
+        // 2. Single/multi share links, base64 blob, OR Clash YAML `proxies:` pasted/scanned directly
         let parsedList = NetworkChecker.parseSubscriptionText(trimmed)
-        if !parsedList.isEmpty {
-            profiles.insert(contentsOf: parsedList, at: 0)
-            SharedStore.saveProfiles(profiles)
-            if let first = parsedList.first {
-                var next = first.config
-                next.enableUdp = config.enableUdp
-                next.bypassLan = config.bypassLan
-                next.dnsServer = config.dnsServer
-                next.mtu = config.mtu
-                next.bypassDomains = config.bypassDomains
-                next.onDemandKeepAlive = config.onDemandKeepAlive
-                next.blockAds = config.blockAds
-                config = next
-                SharedStore.saveConfig(config)
-            }
-            vpn.errorMessage = nil
-            vpn.infoBanner = "✓ Đã nhập \(parsedList.count) máy chủ từ Clipboard"
-            return
-        }
-
-        // 3. Try raw URI (samples ip:port or http proxy manually)
-        handleImportedUri(trimmed, source: "Clipboard")
-    }
-
-    private func handleImportedUri(_ raw: String, source: String) {
-        let parsedList = NetworkChecker.parseSubscriptionText(raw)
         guard !parsedList.isEmpty else {
-            vpn.errorMessage = "Không nhận diện được link từ \(source) (hỗ trợ vless://, vmess://, trojan://, ss://, hy2://, wg://, socks5://, http://)"
+            vpn.errorMessage = "Không nhận diện được cấu hình từ \(source) (hỗ trợ link VLESS/VMess/Trojan/SS/HY2/WG/SOCKS5/HTTP, Clash YAML & Sub URL)"
             return
         }
+
         profiles.insert(contentsOf: parsedList, at: 0)
         SharedStore.saveProfiles(profiles)
         if let first = parsedList.first {
-            config = first.config
+            config = mergingUserRules(into: first.config, from: config)
             SharedStore.saveConfig(config)
         }
         vpn.errorMessage = nil
         vpn.infoBanner = "✓ Đã nhập \(parsedList.count) máy chủ từ \(source)"
     }
 
-    private func runSubscriptionImport() {
+    // MARK: - Multi-Subscription Management (Preserves 100% of manual nodes!)
+
+    private func addNewSubscription() {
+        let cleanUrl = subUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanUrl.isEmpty else { return }
         subError = nil
+
+        // Reuse existing group if user enters an already-saved URL
+        let existing = subGroups.first(where: { $0.url.caseInsensitiveCompare(cleanUrl) == .orderedSame })
+        let targetId = existing?.id ?? UUID()
+        let preferred = subNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (existing?.name ?? "")
+            : subNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
         isImportingSub = true
-        SharedStore.savedSubUrl = subUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        NetworkChecker.importSubscription(urlString: subUrlText) { result in
+        refreshingSubId = targetId
+
+        NetworkChecker.importSubscription(
+            urlString: cleanUrl,
+            subscriptionId: targetId,
+            preferredName: preferred
+        ) { result in
             isImportingSub = false
+            refreshingSubId = nil
             switch result {
-            case .success(let (list, quota)):
-                SharedStore.savedSubQuota = quota
-                // Preserve manual Proxyan Android profiles; replace old imported servers
-                let localProxyan = profiles.filter { !$0.config.protocolType.usesXrayCore }
-                profiles = list + localProxyan
-                SharedStore.saveProfiles(profiles)
-                if let first = list.first {
-                    var next = first.config
-                    next.enableUdp = config.enableUdp
-                    next.bypassLan = config.bypassLan
-                    next.dnsServer = config.dnsServer
-                    next.mtu = config.mtu
-                    next.bypassDomains = config.bypassDomains
-                    next.onDemandKeepAlive = config.onDemandKeepAlive
-                    next.blockAds = config.blockAds
-                    config = next
-                    SharedStore.saveConfig(config)
-                }
-                showSubSheet = false
-                vpn.telemetry.activePingMs = nil
-                vpn.infoBanner = "✓ Đã nhập \(list.count) máy chủ từ Subscription"
-                vpn.pingAll(profiles: profiles)
+            case .success(let out):
+                applyImportedSubscription(
+                    groupId: targetId,
+                    name: out.suggestedName,
+                    url: cleanUrl,
+                    quota: out.quota,
+                    importedProfiles: out.profiles,
+                    closeModalOnFinish: true
+                )
+                subNameInput = ""
+                subUrlInput = ""
             case .failure(let err):
                 subError = err.localizedDescription
             }
+        }
+    }
+
+    private func refreshSubscriptionGroup(_ group: SubscriptionGroup) {
+        guard !isImportingSub else { return }
+        subError = nil
+        isImportingSub = true
+        refreshingSubId = group.id
+
+        NetworkChecker.importSubscription(
+            urlString: group.url,
+            subscriptionId: group.id,
+            preferredName: group.name
+        ) { result in
+            isImportingSub = false
+            refreshingSubId = nil
+            switch result {
+            case .success(let out):
+                applyImportedSubscription(
+                    groupId: group.id,
+                    name: group.name.isEmpty ? out.suggestedName : group.name,
+                    url: group.url,
+                    quota: out.quota ?? group.quota,
+                    importedProfiles: out.profiles,
+                    closeModalOnFinish: false
+                )
+            case .failure(let err):
+                subError = "Lỗi làm mới \(group.name): \(err.localizedDescription)"
+                vpn.errorMessage = subError
+            }
+        }
+    }
+
+    private func refreshAllSubscriptions() {
+        guard !isImportingSub, !subGroups.isEmpty else { return }
+        subError = nil
+        isImportingSub = true
+
+        let snapshot = subGroups
+        let dg = DispatchGroup()
+        let lock = NSLock()
+        var resultsByGroup: [UUID: SubscriptionFetchOutput] = [:]
+        var lastErr: String? = nil
+
+        for grp in snapshot {
+            dg.enter()
+            NetworkChecker.importSubscription(
+                urlString: grp.url,
+                subscriptionId: grp.id,
+                preferredName: grp.name
+            ) { res in
+                lock.lock()
+                switch res {
+                case .success(let out):
+                    resultsByGroup[grp.id] = out
+                case .failure(let e):
+                    lastErr = "\(grp.name): \(e.localizedDescription)"
+                }
+                lock.unlock()
+                dg.leave()
+            }
+        }
+
+        dg.notify(queue: .main) {
+            isImportingSub = false
+            refreshingSubId = nil
+            var totalImported = 0
+            for grp in snapshot {
+                if let out = resultsByGroup[grp.id] {
+                    totalImported += out.profiles.count
+                    mergeSubscriptionProfiles(
+                        groupId: grp.id,
+                        name: grp.name.isEmpty ? out.suggestedName : grp.name,
+                        url: grp.url,
+                        quota: out.quota ?? grp.quota,
+                        importedProfiles: out.profiles
+                    )
+                }
+            }
+            if resultsByGroup.isEmpty, let err = lastErr {
+                subError = err
+                vpn.errorMessage = err
+            } else {
+                vpn.infoBanner = "✓ Đã cập nhật \(totalImported) máy chủ từ \(resultsByGroup.count)/\(snapshot.count) gói Sub"
+                vpn.pingAll(profiles: profiles)
+            }
+        }
+    }
+
+    private func applyImportedSubscription(
+        groupId: UUID,
+        name: String,
+        url: String,
+        quota: SubscriptionQuota?,
+        importedProfiles: [SavedProxyProfile],
+        closeModalOnFinish: Bool
+    ) {
+        mergeSubscriptionProfiles(
+            groupId: groupId,
+            name: name,
+            url: url,
+            quota: quota,
+            importedProfiles: importedProfiles
+        )
+        if vpn.status == .disconnected, let first = importedProfiles.first {
+            config = mergingUserRules(into: first.config, from: config)
+            SharedStore.saveConfig(config)
+        }
+        if closeModalOnFinish {
+            showSubSheet = false
+        }
+        vpn.telemetry.activePingMs = nil
+        vpn.infoBanner = "✓ Đã cập nhật gói \"\(name)\" (\(importedProfiles.count) máy chủ)"
+        vpn.pingAll(profiles: importedProfiles)
+    }
+
+    private func mergeSubscriptionProfiles(
+        groupId: UUID,
+        name: String,
+        url: String,
+        quota: SubscriptionQuota?,
+        importedProfiles: [SavedProxyProfile]
+    ) {
+        let updatedGroup = SubscriptionGroup(
+            id: groupId,
+            name: name,
+            url: url,
+            updatedAtEpoch: Date().timeIntervalSince1970,
+            quota: quota,
+            nodeCount: importedProfiles.count
+        )
+        if let idx = subGroups.firstIndex(where: { $0.id == groupId }) {
+            subGroups[idx] = updatedGroup
+        } else {
+            subGroups.append(updatedGroup)
+        }
+        SharedStore.saveSubscriptionGroups(subGroups)
+
+        // Preserve ALL manual nodes (both Xray & Proxyan SOCKS5/HTTP) and all OTHER subscription groups!
+        let preserved = profiles.filter { $0.subscriptionId != groupId }
+        profiles = importedProfiles + preserved
+        SharedStore.saveProfiles(profiles)
+    }
+
+    private func deleteSubscriptionGroup(_ group: SubscriptionGroup) {
+        subGroups.removeAll { $0.id == group.id }
+        SharedStore.saveSubscriptionGroups(subGroups)
+        profiles.removeAll { $0.subscriptionId == group.id }
+        if profiles.isEmpty {
+            let gw = NetworkDiagnostics.detectWifiSubnet()?.suggestedGatewayIp ?? "192.168.43.1"
+            profiles = [
+                SavedProxyProfile(
+                    name: "Proxyan SOCKS5 (Android)",
+                    config: ProxyConfigModel(protocolType: .socks5, host: gw, port: 1080)
+                )
+            ]
+        }
+        SharedStore.saveProfiles(profiles)
+        vpn.infoBanner = "✓ Đã xóa gói Sub \"\(group.name)\""
+    }
+
+    private func recountSubGroupNodes() {
+        var changed = false
+        for i in subGroups.indices {
+            let cnt = profiles.filter { $0.subscriptionId == subGroups[i].id }.count
+            if subGroups[i].nodeCount != cnt {
+                subGroups[i].nodeCount = cnt
+                changed = true
+            }
+        }
+        if changed {
+            SharedStore.saveSubscriptionGroups(subGroups)
         }
     }
 }
@@ -448,37 +705,52 @@ private struct HomeTabView: View {
     @ObservedObject var updater: UpdateChecker
     @Binding var config: ProxyConfigModel
     @Binding var profiles: [SavedProxyProfile]
-    let xrayVersionText: String
+    let subGroups: [SubscriptionGroup]
+    let isRefreshingSub: Bool
 
     let onAdd: () -> Void
     let onSelect: (SavedProxyProfile) -> Void
     let onEdit: (SavedProxyProfile) -> Void
     let onDelete: (SavedProxyProfile) -> Void
     let onCopyLink: (SavedProxyProfile) -> Void
+    let onShowProfileQR: (SavedProxyProfile) -> Void
     let onPingProfile: (SavedProxyProfile) -> Void
-    let onPingAll: () -> Void
+    let onPingAll: ([SavedProxyProfile]) -> Void
+    let onAutoSelectBest: ([SavedProxyProfile]) -> Void
+    let onToggleRoutingMode: () -> Void
     let onAutoDetectAndroid: () -> Void
     let onPaste: () -> Void
     let onShowQR: () -> Void
     let onShowSub: () -> Void
-    let onResetLifetime: () -> Void
-    let onClearLogs: () -> Void
-    let onResetConnections: () -> Void
+    let onQuickRefreshSub: (UUID?) -> Void
 
     @State private var searchText: String = ""
     @State private var sortByPing: Bool = false
+    @State private var groupFilter: ServerGroupFilter = .all
 
     private var isConnected: Bool { vpn.status == .connected }
     private var isBusy: Bool { vpn.status == .connecting || vpn.status == .disconnecting || vpn.status == .reasserting }
 
+    private var groupFilteredProfiles: [SavedProxyProfile] {
+        switch groupFilter {
+        case .all:
+            return profiles
+        case .manual:
+            return profiles.filter { $0.subscriptionId == nil }
+        case .sub(let id):
+            return profiles.filter { $0.subscriptionId == id }
+        }
+    }
+
     private var displayedProfiles: [SavedProxyProfile] {
-        var list = profiles
+        var list = groupFilteredProfiles
         if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
             let q = searchText.lowercased()
             list = list.filter {
                 $0.name.lowercased().contains(q) ||
                 $0.config.host.lowercased().contains(q) ||
-                $0.config.protocolType.badge.lowercased().contains(q)
+                $0.config.protocolType.badge.lowercased().contains(q) ||
+                ($0.groupName?.lowercased().contains(q) ?? false)
             }
         }
         if sortByPing {
@@ -535,6 +807,19 @@ private struct HomeTabView: View {
                 .background(AppTheme.pillDark)
                 .cornerRadius(6)
             Spacer()
+            Button(action: onToggleRoutingMode) {
+                Text(config.routingMode.shortLabel)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(config.routingMode == .bypassVN ? AppTheme.emerald : .white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.pillDark)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(config.routingMode == .bypassVN ? AppTheme.emerald.opacity(0.7) : AppTheme.borderDark, lineWidth: 1)
+                    )
+                    .cornerRadius(8)
+            }
             Button(action: onAdd) {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .bold))
@@ -577,26 +862,37 @@ private struct HomeTabView: View {
     private var serverListCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("MÁY CHỦ (\(profiles.count))")
+                Text("MÁY CHỦ (\(displayedProfiles.count))")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(AppTheme.textSub)
                 Spacer()
-                if profiles.count > 1 {
+                if displayedProfiles.count > 1 {
+                    Button(action: { onAutoSelectBest(displayedProfiles) }) {
+                        Text("🚀 Tự chọn")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.primaryBlue)
+                            .cornerRadius(7)
+                    }
+                    .disabled(vpn.isPingingAll)
+
                     Button(action: { sortByPing.toggle() }) {
-                        Text(sortByPing ? "↕ Theo Ping" : "↕ Mặc định")
+                        Text(sortByPing ? "↕ Ping" : "↕ Mặc định")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundColor(sortByPing ? AppTheme.emerald : AppTheme.textSub)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 5)
                             .background(AppTheme.pillDark)
                             .cornerRadius(7)
                     }
                 }
-                Button(action: onPingAll) {
-                    Text(vpn.isPingingAll ? "Đang đo..." : "⚡ Ping tất cả")
+                Button(action: { onPingAll(displayedProfiles) }) {
+                    Text(vpn.isPingingAll ? "Đang đo..." : "⚡ Ping")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(AppTheme.cyanAccent)
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(AppTheme.pillDark)
                         .cornerRadius(7)
@@ -632,21 +928,53 @@ private struct HomeTabView: View {
                         .cornerRadius(8)
                 }
                 Button(action: onShowSub) {
-                    Text("☁️ Sub")
+                    Text(subGroups.isEmpty ? "☁️ Sub" : "☁️ Sub (\(subGroups.count))")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.white)
-                        .frame(width: 62, height: 34)
+                        .padding(.horizontal, 9)
+                        .frame(height: 34)
                         .background(AppTheme.pillDark)
                         .cornerRadius(8)
                 }
             }
 
-            if profiles.count >= 6 {
+            // Subscription & Manual group filter bar
+            if !subGroups.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        groupChip(title: "Tất cả (\(profiles.count))", match: .all)
+                        let manualCount = profiles.filter { $0.subscriptionId == nil }.count
+                        groupChip(title: "Thủ công (\(manualCount))", match: .manual)
+                        ForEach(subGroups) { grp in
+                            let cnt = profiles.filter { $0.subscriptionId == grp.id }.count
+                            groupChip(title: "\(grp.name) (\(cnt))", match: .sub(grp.id))
+                        }
+                        Button(action: {
+                            if case .sub(let gid) = groupFilter {
+                                onQuickRefreshSub(gid)
+                            } else {
+                                onQuickRefreshSub(nil)
+                            }
+                        }) {
+                            Text(isRefreshingSub ? "⏳..." : "🔄 Làm mới Sub")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(AppTheme.bgDark)
+                                .cornerRadius(7)
+                        }
+                        .disabled(isRefreshingSub)
+                    }
+                }
+            }
+
+            if profiles.count >= 5 {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundColor(AppTheme.textSub)
-                    TextField("Tìm máy chủ theo tên / IP / giao thức...", text: $searchText)
+                    TextField("Tìm máy chủ theo tên / IP / giao thức / nhóm...", text: $searchText)
                         .font(.system(size: 12))
                         .foregroundColor(.white)
                         .autocapitalization(.none)
@@ -673,6 +1001,7 @@ private struct HomeTabView: View {
                         pingVal: vpn.profilePings[item.id],
                         canDelete: profiles.count > 1,
                         onSelect: { onSelect(item) },
+                        onShowQR: { onShowProfileQR(item) },
                         onEdit: { onEdit(item) },
                         onCopy: { onCopyLink(item) },
                         onDelete: { onDelete(item) }
@@ -684,6 +1013,19 @@ private struct HomeTabView: View {
         .background(AppTheme.cardDark)
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
         .cornerRadius(14)
+    }
+
+    private func groupChip(title: String, match: ServerGroupFilter) -> some View {
+        let selected = (groupFilter == match)
+        return Button(action: { groupFilter = match }) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(selected ? .white : AppTheme.textSub)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(selected ? AppTheme.primaryBlue : AppTheme.bgDark)
+                .cornerRadius(7)
+        }
     }
 }
 
@@ -743,6 +1085,13 @@ private struct PowerCircleSection: View {
             }
             .disabled(isBusy)
             .padding(.top, 2)
+
+            if let prof = activeProfile {
+                Text(prof.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(AppTheme.cyanAccent)
+                    .lineLimit(1)
+            }
 
             HStack(spacing: 6) {
                 Text(config.protocolType.badge)
@@ -971,18 +1320,19 @@ private struct ServerRowView: View {
     let pingVal: Int?
     let canDelete: Bool
     let onSelect: () -> Void
+    let onShowQR: () -> Void
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Button(action: onSelect) {
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Text(item.config.protocolType.badge)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundColor(.white)
-                        .frame(width: 46, height: 26)
+                        .frame(width: 44, height: 26)
                         .background(AppTheme.badgeColor(for: item.config.protocolType))
                         .cornerRadius(6)
 
@@ -991,12 +1341,23 @@ private struct ServerRowView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                        Text("\(item.config.host):\(String(item.config.port))")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(AppTheme.textSub)
-                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            if let grp = item.groupName, !grp.isEmpty {
+                                Text(grp)
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                    .lineLimit(1)
+                                Text("•")
+                                    .font(.system(size: 9))
+                                    .foregroundColor(AppTheme.textSub)
+                            }
+                            Text("\(item.config.host):\(String(item.config.port))")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(AppTheme.textSub)
+                                .lineLimit(1)
+                        }
                     }
-                    Spacer()
+                    Spacer(minLength: 2)
 
                     if let p = pingVal {
                         Text(p > 0 ? "\(p) ms" : "Lỗi")
@@ -1013,18 +1374,25 @@ private struct ServerRowView: View {
                 }
             }
 
+            Button(action: onShowQR) {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 12))
+                    .foregroundColor(AppTheme.cyanAccent)
+                    .padding(4)
+            }
+
             Button(action: onEdit) {
                 Image(systemName: "pencil")
                     .font(.system(size: 12))
                     .foregroundColor(AppTheme.textSub)
-                    .padding(5)
+                    .padding(4)
             }
 
             Button(action: onCopy) {
                 Image(systemName: "doc.on.doc")
                     .font(.system(size: 12))
                     .foregroundColor(AppTheme.textSub)
-                    .padding(5)
+                    .padding(4)
             }
 
             if canDelete {
@@ -1032,7 +1400,7 @@ private struct ServerRowView: View {
                     Image(systemName: "trash")
                         .font(.system(size: 12))
                         .foregroundColor(.red.opacity(0.8))
-                        .padding(5)
+                        .padding(4)
                 }
             }
         }
@@ -1043,11 +1411,19 @@ private struct ServerRowView: View {
     }
 }
 
-// MARK: - TAB 2: ROUTING (Observes VPNManager only for status banner, never telemetry)
+// MARK: - TAB 2: ROUTING (Observes VPNManager only for status & activeTunnelConfig, never telemetry)
 
 private struct RoutingTabView: View {
     @Binding var config: ProxyConfigModel
     @ObservedObject var vpn: VPNManager
+    let onApplyNow: () -> Void
+
+    private var hasUnappliedChanges: Bool {
+        guard vpn.status == .connected, let running = vpn.activeTunnelConfig else {
+            return false
+        }
+        return config.hasRoutingDiff(from: running)
+    }
 
     var body: some View {
         ZStack {
@@ -1057,6 +1433,77 @@ private struct RoutingTabView: View {
                     Text("Quy tắc & Định tuyến")
                         .font(.system(size: 22, weight: .bold))
                         .foregroundColor(.white)
+
+                    // 1-Tap Reconnect Banner when routing rules changed while connected
+                    if hasUnappliedChanges {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Quy tắc đã thay đổi")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text("Bấm Áp dụng ngay để khởi động lại đường hầm với quy tắc mới.")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(AppTheme.textSub)
+                            }
+                            Spacer()
+                            Button(action: onApplyNow) {
+                                Text("↻ Áp dụng ngay")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .background(AppTheme.emerald)
+                                    .cornerRadius(9)
+                            }
+                        }
+                        .padding(12)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.emerald, lineWidth: 1.4))
+                        .cornerRadius(14)
+                    }
+
+                    // Smart Routing Mode Card (Global vs Bypass VN)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("CHẾ ĐỘ ĐỊNH TUYẾN (SPLIT TUNNELING)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        ForEach(RoutingMode.allCases) { mode in
+                            let selected = (config.routingMode == mode)
+                            Button(action: {
+                                config.routingMode = mode
+                                SharedStore.saveConfig(config)
+                            }) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundColor(selected ? AppTheme.emerald : AppTheme.textSub)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(mode.shortLabel)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(.white)
+                                        Text(mode.detailLabel)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(AppTheme.textSub)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(selected ? AppTheme.emerald : AppTheme.borderDark, lineWidth: 1.2)
+                                )
+                                .cornerRadius(10)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
 
                     VStack(alignment: .leading, spacing: 12) {
                         Text("CHẾ ĐỘ ĐƯỜNG HẦM (TUNNEL)")
@@ -1073,7 +1520,7 @@ private struct RoutingTabView: View {
                             .foregroundColor(.white)
                             .onChange(of: config.bypassLan) { _ in SharedStore.saveConfig(config) }
 
-                        Toggle("Chặn quảng cáo & tracker (AdBlock Xray)", isOn: $config.blockAds)
+                        Toggle("Chặn quảng cáo & tracker (AdBlock Quốc tế + VN)", isOn: $config.blockAds)
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.blockAds) { _ in SharedStore.saveConfig(config) }
@@ -1136,7 +1583,7 @@ private struct RoutingTabView: View {
                     .cornerRadius(14)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("TÊN MIỀN BỎ QUA PROXY (XRAY & HTTP)")
+                        Text("TÊN MIỀN BỎ QUA TÙY CHỈNH (XRAY & HTTP)")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(AppTheme.textSub)
 
@@ -1148,10 +1595,6 @@ private struct RoutingTabView: View {
                             .cornerRadius(8)
                             .foregroundColor(.white)
                             .onChange(of: config.bypassDomains) { _ in SharedStore.saveConfig(config) }
-
-                        Text("Sau khi đổi Quy tắc / DNS / MTU, hãy Ngắt kết nối rồi Kết nối lại để áp dụng.")
-                            .font(.system(size: 11))
-                            .foregroundColor(AppTheme.textSub)
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -1196,11 +1639,14 @@ private struct SettingsTabView: View {
     @ObservedObject var vpn: VPNManager
     @ObservedObject var updater: UpdateChecker
     @Binding var config: ProxyConfigModel
+    let subGroups: [SubscriptionGroup]
     let xrayVersionText: String
     let onResetLifetime: () -> Void
     let onResetConnections: () -> Void
 
-    @State private var subQuota: SubscriptionQuota? = SharedStore.savedSubQuota
+    private var groupsWithQuota: [SubscriptionGroup] {
+        subGroups.filter { $0.quota != nil }
+    }
 
     var body: some View {
         ZStack {
@@ -1288,23 +1734,37 @@ private struct SettingsTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Subscription Quota card (if header was present)
-                    if let q = subQuota {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("HẠN MỨC SUBSCRIPTION")
+                    // Subscription Quota card (supports multiple subscriptions)
+                    if !groupsWithQuota.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("HẠN MỨC CÁC GÓI SUBSCRIPTION")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundColor(AppTheme.textSub)
-                            if let total = q.total, total > 0 {
-                                let used = (q.upload ?? 0) + (q.download ?? 0)
-                                Text("Đã dùng: \(SharedStore.formatBytes(used)) / \(SharedStore.formatBytes(total))")
-                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                    .foregroundColor(.white)
-                            }
-                            if let exp = q.expireEpoch, exp > 0 {
-                                let date = Date(timeIntervalSince1970: exp)
-                                Text("Hết hạn: \(DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .none))")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(AppTheme.cyanAccent)
+
+                            ForEach(groupsWithQuota) { grp in
+                                if let q = grp.quota {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(grp.name)
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundColor(AppTheme.emerald)
+                                        if let total = q.total, total > 0 {
+                                            let used = (q.upload ?? 0) + (q.download ?? 0)
+                                            Text("Đã dùng: \(SharedStore.formatBytes(used)) / \(SharedStore.formatBytes(total))")
+                                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                                .foregroundColor(.white)
+                                        }
+                                        if let exp = q.expireEpoch, exp > 0 {
+                                            let date = Date(timeIntervalSince1970: exp)
+                                            Text("Hết hạn: \(DateFormatter.localizedString(from: date, dateStyle: .short, timeStyle: .none))")
+                                                .font(.system(size: 11))
+                                                .foregroundColor(AppTheme.cyanAccent)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(9)
+                                }
                             }
                         }
                         .padding(14)
@@ -1332,6 +1792,9 @@ private struct SettingsTabView: View {
                         Text("Gateway Hotspot: \(wifi?.suggestedGatewayIp ?? "--")")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(AppTheme.cyanAccent)
+                        Text("Tự hồi phục đổi mạng (Wi-Fi/4G): Đang bật")
+                            .font(.system(size: 12))
+                            .foregroundColor(AppTheme.emerald)
                         Text("Ngắt gần nhất: \(vpn.lastDisconnectReason)")
                             .font(.system(size: 12))
                             .foregroundColor(AppTheme.textSub)
@@ -1380,9 +1843,6 @@ private struct SettingsTabView: View {
                 }
                 .padding(14)
             }
-        }
-        .onAppear {
-            subQuota = SharedStore.savedSubQuota
         }
     }
 }
@@ -1436,7 +1896,7 @@ private struct SettingsTrafficCard: View {
     }
 }
 
-// MARK: - MODALS (Server Editor & Subscription Importer)
+// MARK: - MODALS (Server Editor & Multi-Subscription Manager)
 
 private struct ServerEditorModal: View {
     let editingProfileId: UUID?
@@ -1584,59 +2044,193 @@ private struct ServerEditorModal: View {
 }
 
 private struct SubscriptionModal: View {
-    @Binding var subUrlText: String
+    let subGroups: [SubscriptionGroup]
+    @Binding var subNameInput: String
+    @Binding var subUrlInput: String
     @Binding var subError: String?
     let isImportingSub: Bool
+    let refreshingSubId: UUID?
     let onClose: () -> Void
-    let onImport: () -> Void
+    let onAddNew: () -> Void
+    let onRefreshOne: (SubscriptionGroup) -> Void
+    let onRefreshAll: () -> Void
+    let onDeleteGroup: (SubscriptionGroup) -> Void
 
     var body: some View {
         ZStack {
             AppTheme.bgDark.ignoresSafeArea()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Nhập Subscription URL")
-                        .font(.headline)
-                        .foregroundColor(.white)
-                    Spacer()
-                    Button("Đóng", action: onClose)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("Quản lý gói Subscription")
+                            .font(.headline)
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button("Đóng", action: onClose)
+                            .foregroundColor(AppTheme.textSub)
+                    }
+
+                    Text("Hỗ trợ đầy đủ link Sub chuẩn V2Ray / Happ / Shadowrocket (Base64 & Text) VÀ cả định dạng Clash / Mihomo YAML. Cập nhật Sub không làm mất máy chủ thêm thủ công.")
+                        .font(.system(size: 12))
                         .foregroundColor(AppTheme.textSub)
+
+                    // Add new subscription card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("THÊM GÓI SUB MỚI")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        TextField("Tên gói (tùy chọn, vd: 4G Viettel / VIP)", text: $subNameInput)
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+
+                        HStack(spacing: 8) {
+                            TextField("https://example.com/api/v1/client/subscribe?token=...", text: $subUrlInput)
+                                .keyboardType(.URL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                                .onChange(of: subUrlInput) { _ in subError = nil }
+
+                            Button(action: {
+                                if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !clip.isEmpty {
+                                    subUrlInput = clip
+                                    subError = nil
+                                }
+                            }) {
+                                Text("Dán")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 40)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                            }
+                        }
+
+                        if let err = subError, !err.isEmpty {
+                            Text("⚠ \(err)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.red)
+                        }
+
+                        Button(action: onAddNew) {
+                            Text(isImportingSub && refreshingSubId != nil && !subUrlInput.isEmpty ? "Đang tải máy chủ..." : "➕ Tải & Lưu gói Subscription")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(isImportingSub ? AppTheme.pillDark : AppTheme.primaryBlue)
+                                .cornerRadius(11)
+                        }
+                        .disabled(isImportingSub || subUrlInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // Existing subscriptions list
+                    if !subGroups.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("ĐÃ LƯU (\(subGroups.count) GÓI)")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(AppTheme.textSub)
+                                Spacer()
+                                if subGroups.count > 1 {
+                                    Button(action: onRefreshAll) {
+                                        Text(isImportingSub ? "Đang tải..." : "🔄 Làm mới tất cả")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundColor(AppTheme.emerald)
+                                    }
+                                    .disabled(isImportingSub)
+                                }
+                            }
+
+                            ForEach(subGroups) { grp in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text(grp.name)
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text("\(grp.nodeCount) node")
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundColor(AppTheme.cyanAccent)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(AppTheme.bgDark)
+                                            .cornerRadius(5)
+                                    }
+
+                                    Text(grp.url)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(AppTheme.textSub)
+                                        .lineLimit(1)
+
+                                    if let q = grp.quota, let total = q.total, total > 0 {
+                                        let used = (q.upload ?? 0) + (q.download ?? 0)
+                                        Text("Dung lượng: \(SharedStore.formatBytes(used)) / \(SharedStore.formatBytes(total))")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(AppTheme.emerald)
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Button(action: { onRefreshOne(grp) }) {
+                                            Text(refreshingSubId == grp.id ? "⏳ Đang cập nhật..." : "🔄 Làm mới")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 34)
+                                                .background(AppTheme.primaryBlue)
+                                                .cornerRadius(8)
+                                        }
+                                        .disabled(isImportingSub)
+
+                                        Button(action: {
+                                            UIPasteboard.general.string = grp.url
+                                        }) {
+                                            Text("Copy URL")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundColor(AppTheme.cyanAccent)
+                                                .padding(.horizontal, 10)
+                                                .frame(height: 34)
+                                                .background(AppTheme.bgDark)
+                                                .cornerRadius(8)
+                                        }
+
+                                        Button(action: { onDeleteGroup(grp) }) {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundColor(.red)
+                                                .frame(width: 34, height: 34)
+                                                .background(AppTheme.bgDark)
+                                                .cornerRadius(8)
+                                        }
+                                        .disabled(isImportingSub)
+                                    }
+                                }
+                                .padding(12)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(11)
+                            }
+                        }
+                        .padding(14)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                        .cornerRadius(14)
+                    }
                 }
-
-                Text("Hỗ trợ đầy đủ link Sub của Shadowrocket / Happ / v2RayTun (VLESS, VMess, Trojan, Shadowsocks, Hysteria2, WireGuard, SOCKS5, HTTP — base64 hoặc text thường).")
-                    .font(.system(size: 12))
-                    .foregroundColor(AppTheme.textSub)
-
-                TextField("https://example.com/api/v1/client/subscribe?token=...", text: $subUrlText)
-                    .keyboardType(.URL)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
-                    .padding(10)
-                    .background(AppTheme.pillDark)
-                    .cornerRadius(8)
-                    .foregroundColor(.white)
-                    .onChange(of: subUrlText) { _ in subError = nil }
-
-                if let err = subError, !err.isEmpty {
-                    Text("⚠ \(err)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.red)
-                }
-
-                Button(action: onImport) {
-                    Text(isImportingSub ? "Đang tải máy chủ..." : "Tải & Nhập danh sách máy chủ")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 46)
-                        .background(isImportingSub ? AppTheme.pillDark : AppTheme.primaryBlue)
-                        .cornerRadius(12)
-                }
-                .disabled(isImportingSub || subUrlText.trimmingCharacters(in: .whitespaces).isEmpty)
-
-                Spacer()
+                .padding(18)
             }
-            .padding(18)
         }
     }
 }

@@ -1,0 +1,114 @@
+{
+  "title": "Proxyan – Toàn bộ lịch sử dự án (Android → iPhone)",
+  "generated_at": "2027-01-01T13:45+07:00",
+  "owner_goal": "Một hệ thống chia sẻ mạng/VPN: máy Android bật VPN rồi phát lại qua Hotspot dưới dạng proxy (SOCKS5/HTTP) giống Every Proxy; iPhone (TrollStore) cài app client để kết nối vào proxy đó và cũng dùng được các node VLESS/VMess/Trojan/SS như Happ/v2RayTun/Shadowrocket.",
+
+  "phase_1_android_app": {
+    "period": "2026-12-29",
+    "project_root": "C:/Users/APC/AndroidStudioProjects/Proxyan",
+    "goal": "App giống Every Proxy, siêu nhẹ RAM cho máy cũ, minSdk 26 (Android 8.0), phát proxy SOCKS5 + HTTP qua Hotspot để chia sẻ VPN.",
+    "tech": "Kotlin, Android Framework thuần (không Compose/AppCompat/Material để nhẹ), NIO non-blocking Selector, Foreground Service, Gradle AGP 8.13.2, Kotlin 2.0.21, compileSdk/targetSdk 36.",
+    "apk_output": "C:/Users/APC/AndroidStudioProjects/Proxyan/app/build/outputs/apk/debug/app-debug.apk (~900 KB)",
+    "files": {
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/build.gradle.kts": "Cấu hình build, minSdk 26, bỏ thư viện nặng",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/AndroidManifest.xml": "Quyền mạng, Foreground Service, Activity",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/MainActivity.kt": "Giao diện chính: nút Bật/Dừng, chọn hồ sơ, tốc độ, tổng MB, log, nút tắt tối ưu pin",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/service/ProxyService.kt": "Foreground Service chạy proxy nền, thông báo tốc độ + nút Dừng, ưu tiên luồng",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/proxy/NioProxyEngine.kt": "Lõi proxy SOCKS5/HTTP NIO (DNS cache, multi-IP failover, burst read/write, dọn kết nối)",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/proxy/ByteBufferPool.kt": "Pool buffer (Direct ByteBuffer 16 KB) giảm GC",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/proxy/ProxyConfig.kt": "Cấu hình cổng, giới hạn kết nối, hồ sơ",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/proxy/ProxyStats.kt": "Đếm byte/tốc độ",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/util/ProxyPreferences.kt": "Lưu cài đặt + tổng MB/GB lâu dài",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/util/ProxyLogger.kt": "Nhật ký hoạt động lưu bền",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/java/com/example/proxyan/util/NetworkUtils.kt": "Lấy IP Hotspot/Wi-Fi",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/res/layout/activity_main.xml": "Layout Dark OLED kiểu v2RayTun",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/res/drawable/": "bg_card, bg_pill_btn, bg_power_on/off, ic_proxy_notif, ic_launcher_foreground/background (icon khiên Proxyan)",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/main/res/values/": "colors.xml, strings.xml, themes.xml (+ values-night/themes.xml)",
+      "C:/Users/APC/AndroidStudioProjects/Proxyan/app/src/test/java/com/example/proxyan/proxy/NioProxyEngineTest.kt": "Unit test lõi proxy"
+    },
+    "milestones": [
+      "v1: tạo app + xuất APK (SOCKS5 :1080, HTTP :8080)",
+      "Sửa lỗi 'dùng được vài giây rồi chết': DNS chỉ 2 luồng bị nghẽn, tràn 128 kết nối, vòng Selector thoát khi lỗi, Wi-Fi ngủ → bỏ DNS cho IP số, LRU DNS cache, DNS pool co giãn, 512 kết nối, zero-idle-buffer",
+      "Giảm lag lần 1: burst 32 KB × 4, giảm GC, Negative DNS cache, nút tắt tối ưu pin",
+      "Giảm lag lần 2: sửa lỗi lỡ selector.wakeup, Direct ByteBuffer zero-copy, multi-IP failover 2.5s, ưu tiên CPU",
+      "v2.0: giao diện Dark OLED, icon riêng, tổng MB/GB lâu dài, log bền, thông báo tốc độ như v2RayTun/Every Proxy"
+    ]
+  },
+
+  "phase_2_iphone_app": {
+    "period": "2027-01-01",
+    "project_root": "G:/app kết nối proxy iphone",
+    "device": "iPhone 7 Plus, iOS 15.8.8, có TrollStore",
+    "goal": "App CLIENT kết nối vào proxy của Proxyan Android (không phát proxy), xuất .ipa cài qua TrollStore, sau đó nâng cấp thành app VPN đầy đủ như Happ/v2RayTun/Shadowrocket.",
+    "tech": "SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (Xray-core, static libXray.a qua CGoInvoke apiVersion 3), Tun2SocksKit (hev-socks5-tunnel, pin commit 40ec5b39c22d9a8487cf33536ed50e4ac396d266), XcodeGen, GitHub Actions macOS build.",
+    "github": {
+      "repo": "https://github.com/tomngoac-alt/proxyan-ios",
+      "latest_release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.0",
+      "actions": "https://github.com/tomngoac-alt/proxyan-ios/actions",
+      "gh_cli": "C:/Users/APC/.gemini/config/plugins/github/skills/github/scripts/gh.cmd",
+      "upload_script": "C:/Users/APC/.gemini/antigravity/brain/d4429bbc-2787-417c-aa32-9b5d11c6989d/scratch/upload_to_github.py"
+    },
+    "ipa_output": [
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.ipa (v5.0, ~24.7 MB)",
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.tipa (v5.0, cùng nội dung)"
+    ],
+    "files": {
+      "G:/app kết nối proxy iphone/project.yml": "XcodeGen spec (iOS 15.0, v5.0 build 7, link libXray.a, Tun2SocksKit)",
+      "G:/app kết nối proxy iphone/.github/workflows/build-ipa.yml": "Build unsigned → kiểm tra NSExtension → ad-hoc codesign có entitlements → đóng gói .ipa/.tipa → release",
+      "G:/app kết nối proxy iphone/README.md": "Hướng dẫn dự án",
+      "G:/app kết nối proxy iphone/scripts/generate_icon.py": "Sinh icon 1024",
+      "G:/app kết nối proxy iphone/Shared/ProxyProfile.swift": "Model cấu hình, parser link, chẩn đoán mạng, SharedStore (App Group)",
+      "G:/app kết nối proxy iphone/Shared/XrayBridge.swift": "Cầu nối libXray: tạo config Xray, chạy/dừng, pingBatch",
+      "G:/app kết nối proxy iphone/PacketTunnel/PacketTunnelProvider.swift": "Extension VPN: HTTP/SOCKS5/Xray, TUN IPv4+IPv6, thống kê",
+      "G:/app kết nối proxy iphone/PacketTunnel/Info.plist": "NSExtension packet-tunnel",
+      "G:/app kết nối proxy iphone/PacketTunnel/PacketTunnel.entitlements": "TROLLTROLL + packet-tunnel-provider + App Group",
+      "G:/app kết nối proxy iphone/ProxyanClient/ProxyanClientApp.swift": "Entry SwiftUI",
+      "G:/app kết nối proxy iphone/ProxyanClient/ContentView.swift": "3 tab: Trang chủ / Quy tắc / Cài đặt, editor, Subscription",
+      "G:/app kết nối proxy iphone/ProxyanClient/VPNManager.swift": "Quản lý VPN, TelemetryModel, ping, kiểm tra IP",
+      "G:/app kết nối proxy iphone/ProxyanClient/NetworkChecker.swift": "TCP ping, IP công khai, import Subscription",
+      "G:/app kết nối proxy iphone/ProxyanClient/UpdateChecker.swift": "Tự kiểm tra bản mới + cài qua TrollStore",
+      "G:/app kết nối proxy iphone/ProxyanClient/QRScannerView.swift": "Quét QR",
+      "G:/app kết nối proxy iphone/ProxyanClient/Info.plist": "Info app (camera, local network, ATS)",
+      "G:/app kết nối proxy iphone/ProxyanClient/ProxyanClient.entitlements": "TROLLTROLL + packet-tunnel-provider + App Group",
+      "G:/app kết nối proxy iphone/ProxyanClient/Assets.xcassets/": "AppIcon",
+      "G:/app kết nối proxy iphone/project_state.json": "Trạng thái ngắn gọn hiện tại",
+      "G:/app kết nối proxy iphone/project_full_history.json": "File này – lịch sử đầy đủ"
+    },
+    "versions": [
+      "v1.x/v2.0 Pro: SOCKS5 full-tunnel (Tun2SocksKit) + HTTP (NEProxySettings), giao diện đồng bộ bản Android, tổng MB, log",
+      "v3.0: sửa 'permission denied' (thêm application-identifier/team-identifier TROLLTROLL, codesign XML+DER, bỏ key entitlements:/info: của XcodeGen)",
+      "v3.x: sửa tunnel không bật trên iOS 15.8.8 (NSExtension bị xóa; tunnelRemoteAddress phải là '127.0.0.1')",
+      "v4.0: tích hợp Xray-core (VLESS/VMess/Trojan/SS), giao diện 3 tab kiểu Shadowrocket, QR, Subscription, ping thật",
+      "v4.1: giảm lag (buffer, GC, LazyVStack, poll chỉ khi mở app) + tự cập nhật .ipa",
+      "v5.0: audit toàn bộ – chống DNS loop, IPv6 dual-stack, sửa UDP Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa chống race, ping theo lô, thêm Hysteria2/WireGuard, AdBlock, tìm kiếm/sắp xếp, xác nhận xóa, hạn mức Subscription"
+    ],
+    "build_errors_fixed": [
+      "macos-14-arm64 runner không hỗ trợ → dùng macos-latest",
+      "Checksum SPM Tun2SocksKit lệch (tag 5.20.0 bị đổi) → pin commit",
+      "Trùng khai báo trong ProxyProfile.swift",
+      "Trùng include/module.modulemap giữa LibXray và HevSocks5Tunnel → link libXray.a tĩnh",
+      "v5.0: NEDNSSettings.protocol không tồn tại → dùng NEDNSOverTLSSettings; URLResponse.value → ép HTTPURLResponse; sessionQueue private; thiếu try? khi sendProviderMessage"
+    ]
+  },
+
+  "qa_answers_given": [
+    "ESign: app ký/cài .ipa trên iPhone không cần máy tính, cần chứng chỉ (.p12 + .mobileprovision); chứng chỉ free/Enterprise thường không có quyền Network Extension nên VPN không bật được",
+    "Chứng chỉ lẻ khóa theo UDID từng máy, mua 1 cái chỉ dùng 1 máy",
+    "Cách free cho iPhone không có TrollStore: (1) chỉnh Proxy HTTP thủ công trong Cài đặt Wi-Fi trỏ tới IP Android:8080; (2) dùng app VPN miễn phí trên App Store như Happ, v2RayTun, Streisand, Karing, V2Box, sing-box rồi thêm SOCKS5 192.168.43.1:1080",
+    "TrollStore không cần chứng chỉ trả phí; workflow chỉ ký ad-hoc (--sign -) để nhúng entitlements, bắt buộc để VPN chạy"
+  ],
+
+  "current_status": {
+    "done": "v5.0 build thành công (run 53101559210), IPA/TIPA đã tải về và kiểm tra có NSExtension, version 5.0 build 7",
+    "not_yet_verified": "Chưa test trên iPhone 7 Plus thật: DNS bootstrap/DoH, IPv6, AdBlock, Hysteria2/WireGuard, RAM tunnel",
+    "known_limits": "Chưa hỗ trợ Subscription Clash YAML; chế độ HTTP không có số liệu tốc độ"
+  },
+
+  "next_steps": [
+    "Cài ProxyanClient-TrollStore.tipa qua TrollStore, test SOCKS5 tới Android và 1 node VLESS/VMess",
+    "Nếu lỗi: copy Nhật ký ở tab Cài đặt gửi lại để sửa, chạy upload_to_github.py rồi theo dõi build",
+    "Theo dõi RAM tunnel ở trang chủ (nên dưới ~45 MB)"
+  ],
+
+  "rules": "Trả lời tiếng Việt. iOS 15.0; tunnelRemoteAddress luôn '127.0.0.1'; giữ entitlements TROLLTROLL + ad-hoc codesign; không dùng info:/entitlements: trong project.yml; không link cùng lúc 2 xcframework; dữ liệu chung qua App Group group.com.proxyan.client; mọi CGoInvoke qua XrayBridge (có khóa); @Published chỉ cập nhật trên main thread; tăng version ở project.yml + 2 Info.plist + tag trong build-ipa.yml khi phát hành. Android: giữ siêu nhẹ, minSdk 26, không thêm thư viện nặng."
+}

@@ -135,9 +135,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0
-          name: "Proxyan Client iOS v5.0 (Audit Toàn Bộ + Chống Lag + DNS DoH + HY2/WG)"
-          body: "Bản v5.0 nâng cấp toàn diện: sửa lỗi DNS loop bằng Bootstrap Hosts + DoH qua proxy + dns-out, hỗ trợ IPv6 dual-stack chống stall/leak, sửa lỗi UDP toggle Xray, chống crash jetsam (max-session-count 140), tách TelemetryModel riêng chống lag UI iPhone 7 Plus, ping batch 5 node/lần bằng pingBatch chính thức, thêm Hysteria2 & WireGuard, AdBlock, tìm kiếm & sắp xếp theo ping, xác nhận xóa, xem nhanh/RAM tunnel và hạn mức Subscription."
+          tag_name: v5.1
+          name: "Proxyan Client iOS v5.1 (Bypass VN + Clash YAML Multi-Sub + Chống Treo Mạng + QR Ảnh)"
+          body: "Bản v5.1 nâng cấp mạnh mẽ: (1) Định tuyến Thông minh Bỏ qua Web/App Ngân hàng VN (.vn, Zalo, VNeID, MoMo...) siêu nhẹ <10 KB RAM + mở rộng AdBlock VN; (2) Tự hồi phục kết nối khi chuyển mạng Wi-Fi <-> 4G (KVO defaultPath chống treo socket trên iOS 15) + hỗ trợ server thuần IPv6 + nút 'Áp dụng ngay' khi đổi Quy tắc + nút 'Tự chọn' máy chủ Ping thấp nhất; (3) Đọc trực tiếp Subscription định dạng Clash/Mihomo YAML, quản lý nhiều gói Sub riêng biệt không làm mất máy chủ thêm thủ công; (4) Quét mã QR từ ảnh trong Thư viện và xuất/chia sẻ mã QR của từng máy chủ."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

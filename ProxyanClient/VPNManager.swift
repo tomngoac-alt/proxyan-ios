@@ -20,6 +20,8 @@ final class TelemetryModel: ObservableObject {
 
 final class VPNManager: ObservableObject {
     @Published var status: NEVPNStatus = .disconnected
+    /// Snapshot of the exact config running inside the active tunnel (detects unapplied rule edits)
+    @Published var activeTunnelConfig: ProxyConfigModel?
 
     let telemetry = TelemetryModel()
 
@@ -70,6 +72,9 @@ final class VPNManager: ObservableObject {
 
             if newStatus == .connected {
                 self.errorMessage = nil
+                if self.activeTunnelConfig == nil {
+                    self.activeTunnelConfig = SharedStore.loadConfig()
+                }
                 if self.localConnectStart == nil {
                     self.localConnectStart = Date()
                 }
@@ -84,6 +89,7 @@ final class VPNManager: ObservableObject {
                 }
             } else if newStatus == .disconnected || newStatus == .invalid {
                 self.localConnectStart = nil
+                self.activeTunnelConfig = nil
                 self.telemetry.connectedSeconds = 0
                 self.telemetry.speedUp = 0
                 self.telemetry.speedDown = 0
@@ -99,7 +105,7 @@ final class VPNManager: ObservableObject {
                     self.inspectLastDisconnectError(conn)
                 }
 
-                // Perform immediate reconnect when switching servers (no blind 0.6s timer)
+                // Perform immediate reconnect when switching servers or applying new rules
                 if newStatus == .disconnected, let pending = self.pendingReconnectConfig {
                     self.pendingReconnectConfig = nil
                     self.reconnectFallbackWork?.cancel()
@@ -154,6 +160,9 @@ final class VPNManager: ObservableObject {
                 self.manager = existing
                 self.status = existing?.connection.status ?? .disconnected
                 if self.status == .connected {
+                    if self.activeTunnelConfig == nil {
+                        self.activeTunnelConfig = SharedStore.loadConfig()
+                    }
                     if self.localConnectStart == nil {
                         self.localConnectStart = Date()
                     }
@@ -241,10 +250,12 @@ final class VPNManager: ObservableObject {
                             self.telemetry.connectedSeconds = 0
                             self.localConnectStart = Date()
                             self.prevSampleDate = Date()
+                            self.activeTunnelConfig = config
                             try targetManager.connection.startVPNTunnel()
                             SharedStore.appendLog("Đang khởi chạy Tunnel [\(config.protocolType.badge)] → \(config.host):\(config.port)...")
                             self.refreshLogs()
                         } catch {
+                            self.activeTunnelConfig = nil
                             self.errorMessage = "Không thể bật VPN: \(error.localizedDescription)"
                             SharedStore.appendLog("LỖI bật VPN: \(error.localizedDescription)")
                             self.refreshLogs()
@@ -345,37 +356,44 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    func pingAll(profiles: [SavedProxyProfile]) {
-        guard !isPingingAll, !profiles.isEmpty else { return }
+    func pingAll(profiles: [SavedProxyProfile], completion: (() -> Void)? = nil) {
+        guard !isPingingAll, !profiles.isEmpty else {
+            completion?()
+            return
+        }
         isPingingAll = true
-        profilePings = [:]
+        for p in profiles {
+            profilePings.removeValue(forKey: p.id)
+        }
 
         let xrayItems = profiles.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
         let tcpItems = profiles.filter { !($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) }
 
         let group = DispatchGroup()
 
-        // 1. Direct TCP pings (SOCKS5 / HTTP) in parallel with bounded concurrency
+        // 1. Direct TCP pings (SOCKS5 / HTTP) in parallel with bounded concurrency (run wait off main thread!)
         if !tcpItems.isEmpty {
             group.enter()
-            let sem = DispatchSemaphore(value: 6)
-            let tcpGroup = DispatchGroup()
-            for item in tcpItems {
-                tcpGroup.enter()
-                sem.wait()
-                NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { [weak self] ms in
-                    self?.profilePings[item.id] = ms ?? -1
-                    sem.signal()
-                    tcpGroup.leave()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let sem = DispatchSemaphore(value: 6)
+                let tcpGroup = DispatchGroup()
+                for item in tcpItems {
+                    tcpGroup.enter()
+                    sem.wait()
+                    NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { ms in
+                        // measureTcpPing already dispatches on .main
+                        self?.profilePings[item.id] = ms ?? -1
+                        sem.signal()
+                        tcpGroup.leave()
+                    }
                 }
-            }
-            tcpGroup.notify(queue: .global(qos: .userInitiated)) {
-                group.leave()
+                tcpGroup.notify(queue: .global(qos: .userInitiated)) {
+                    group.leave()
+                }
             }
         }
 
         // 2. Xray nodes (VLESS/VMess/Trojan/SS/HY2/WG) in batches of 5 via official pingBatch
-        // Reduces Go runtime instances by 5x and avoids RAM spikes on iPhone 7 Plus
         if !xrayItems.isEmpty {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -402,8 +420,47 @@ final class VPNManager: ObservableObject {
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
             self.isPingingAll = false
-            let okCount = self.profilePings.values.filter { $0 > 0 }.count
+            let okCount = profiles.filter { (self.profilePings[$0.id] ?? -1) > 0 }.count
             self.infoBanner = "⚡ Ping xong: \(okCount)/\(profiles.count) máy chủ hoạt động"
+            completion?()
+        }
+    }
+
+    /// Picks the lowest-latency healthy node from `profiles` (measuring pings first if none cached).
+    func autoSelectBestNode(
+        from profiles: [SavedProxyProfile],
+        onSelected: @escaping (SavedProxyProfile, Int) -> Void
+    ) {
+        guard !profiles.isEmpty else { return }
+
+        func pickFastest() -> (SavedProxyProfile, Int)? {
+            var best: (SavedProxyProfile, Int)? = nil
+            for item in profiles {
+                if let ms = profilePings[item.id], ms > 0 {
+                    if best == nil || ms < best!.1 {
+                        best = (item, ms)
+                    }
+                }
+            }
+            return best
+        }
+
+        if !isPingingAll, let (best, ms) = pickFastest() {
+            errorMessage = nil
+            onSelected(best, ms)
+            return
+        }
+
+        guard !isPingingAll else { return }
+        errorMessage = nil
+        infoBanner = "⚡ Đang đo ping để tự chọn máy chủ nhanh nhất..."
+        pingAll(profiles: profiles) { [weak self] in
+            guard let self = self else { return }
+            if let (best, ms) = pickFastest() {
+                onSelected(best, ms)
+            } else {
+                self.errorMessage = "Không tìm thấy máy chủ nào phản hồi khi đo Ping."
+            }
         }
     }
 
@@ -457,6 +514,7 @@ final class VPNManager: ObservableObject {
         isForeground = active
         if active {
             telemetry.appRamMB = SharedStore.currentRamMB()
+            refreshLogs()
             if status == .connected {
                 startStatsPolling()
             }
@@ -471,7 +529,6 @@ final class VPNManager: ObservableObject {
         prevSampleDate = Date()
         tickCounter = 0
         isPollingStats = false
-        // 2.0s cadence reduces extension wakeups & SwiftUI updates on A10 while keeping smooth counters
         statsTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.tickSecond()
         }

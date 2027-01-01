@@ -18,6 +18,8 @@ public enum XrayBridge {
         _ = initOnce
     }
 
+    /// Global & Vietnamese ad/tracker blocklist (runs before VN bypass so ads on .vn sites are also blocked).
+    /// Excludes deep-link/auth domains so shopping & banking apps never break.
     private static let adDomainBlocklist: [String] = [
         "domain:doubleclick.net",
         "domain:googlesyndication.com",
@@ -34,7 +36,60 @@ public enum XrayBridge {
         "domain:mopub.com",
         "domain:amazon-adsystem.com",
         "domain:app-measurement.com",
-        "domain:adsrvr.org"
+        "domain:adsrvr.org",
+        "domain:unityads.unity3d.com",
+        "domain:applovin.com",
+        "domain:vungle.com",
+        "domain:ironsrc.com",
+        "domain:chartboost.com",
+        "domain:inmobi.com",
+        "domain:propellerads.com",
+        "domain:exoclick.com",
+        "domain:juicyads.com",
+        "domain:adtima.vn",
+        "domain:admicro.vn",
+        "domain:ants.vn",
+        "domain:eclick.vn",
+        "domain:novanet.vn",
+        "domain:ambientdigitalgroup.com"
+    ]
+
+    /// Ultra-lightweight (<10 KB RAM, zero geosite.dat) Vietnamese direct-routing rules:
+    /// `domain:vn` covers all `.vn`, `.com.vn`, `.gov.vn` (VNeID/DVC), `.edu.vn`, `.net.vn`,
+    /// plus major VN banking, e-wallet, messaging, news, OTT & e-commerce services on `.com`/`.net`/`.me`/`.io`.
+    private static let vnDirectDomainRules: [String] = [
+        "domain:vn",
+        "domain:zalo.me",
+        "domain:zaloapp.com",
+        "domain:znews.vn",
+        "domain:mservice.io",
+        "domain:techcombank.com",
+        "domain:vnexpress.net",
+        "domain:vnecdn.net",
+        "domain:fptplay.net",
+        "domain:coccoc.com",
+        "domain:shopeemobile.com",
+        "domain:tikicdn.com",
+        "domain:xanhsm.com",
+        "domain:ahamove.com"
+    ]
+
+    /// Equivalent exception patterns for native iOS `NEProxySettings.exceptionList` (HTTP mode).
+    public static let httpModeVnExceptionDomains: [String] = [
+        "*.vn",
+        "zalo.me", "*.zalo.me",
+        "zaloapp.com", "*.zaloapp.com",
+        "znews.vn", "*.znews.vn",
+        "mservice.io", "*.mservice.io",
+        "techcombank.com", "*.techcombank.com",
+        "vnexpress.net", "*.vnexpress.net",
+        "vnecdn.net", "*.vnecdn.net",
+        "fptplay.net", "*.fptplay.net",
+        "coccoc.com", "*.coccoc.com",
+        "shopeemobile.com", "*.shopeemobile.com",
+        "tikicdn.com", "*.tikicdn.com",
+        "xanhsm.com", "*.xanhsm.com",
+        "ahamove.com", "*.ahamove.com"
     ]
 
     public static func invoke(method: String, payload: [String: Any]? = nil) -> (success: Bool, data: Any?, error: String?) {
@@ -146,8 +201,8 @@ public enum XrayBridge {
     }
 
     /// Converts a share link into a full Xray JSON config with local SOCKS5 inbound (127.0.0.1:socksPort),
-    /// remote DoH DNS via proxy (dns-out), bootstrap host resolution to break DNS loops, optional ad blocking,
-    /// bypass domains, LAN bypass, and UDP policy.
+    /// remote DoH DNS via proxy (dns-out), bootstrap host resolution (IPv4 + pure IPv6 fallback),
+    /// optional ad blocking, Smart VN bypass mode, user bypass domains, LAN bypass, and UDP policy.
     public static func buildXrayConfig(
         fromShareLink link: String,
         socksPort: Int = 10808,
@@ -157,8 +212,10 @@ public enum XrayBridge {
         bypassDomains: [String] = [],
         enableUdp: Bool = true,
         blockAds: Bool = true,
+        routingMode: RoutingMode = .global,
         bootstrapHost: String? = nil,
-        bootstrapIPs: [String] = []
+        bootstrapIPs: [String] = [],
+        isIPv6OnlyServer: Bool = false
     ) -> Result<String, Error> {
         let conv = invoke(method: "convertShareLinksToXrayJson", payload: ["text": link])
         guard conv.success, let dataDict = conv.data as? [String: Any],
@@ -170,10 +227,12 @@ public enum XrayBridge {
         proxyOutbound["tag"] = "proxy"
         tuneOutboundSockopt(&proxyOutbound)
 
+        let domainStrategy = isIPv6OnlyServer ? "UseIP" : "UseIPv4"
+
         let directOutbound: [String: Any] = [
             "tag": "direct",
             "protocol": "freedom",
-            "settings": ["domainStrategy": "UseIPv4"]
+            "settings": ["domainStrategy": domainStrategy]
         ]
         let blockOutbound: [String: Any] = [
             "tag": "block",
@@ -204,7 +263,7 @@ public enum XrayBridge {
 
         var rules: [[String: Any]] = []
 
-        // 1. Optional lightweight ad/tracker blocking (no external geosite.dat dependency)
+        // 1. Optional lightweight ad/tracker blocking (runs BEFORE VN bypass so ads on .vn sites are also blocked)
         if blockAds {
             rules.append([
                 "type": "field",
@@ -213,21 +272,30 @@ public enum XrayBridge {
             ])
         }
 
-        // 2. User bypass domains -> direct
+        // 2. Smart VN Bypass + User bypass domains -> direct
         var domainRules: [String] = []
+        if routingMode == .bypassVN {
+            domainRules.append(contentsOf: vnDirectDomainRules)
+        }
         for raw in bypassDomains {
             let item = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !item.isEmpty else { continue }
+            let rule: String
             if item.hasPrefix("*.") {
                 let base = String(item.dropFirst(2))
-                if !base.isEmpty { domainRules.append("domain:\(base)") }
+                guard !base.isEmpty else { continue }
+                rule = "domain:\(base)"
             } else if item.hasPrefix(".") {
                 let base = String(item.dropFirst(1))
-                if !base.isEmpty { domainRules.append("domain:\(base)") }
+                guard !base.isEmpty else { continue }
+                rule = "domain:\(base)"
             } else if item.contains("://"), let host = URLComponents(string: item)?.host {
-                domainRules.append("domain:\(host)")
+                rule = "domain:\(host)"
             } else {
-                domainRules.append("domain:\(item)")
+                rule = "domain:\(item)"
+            }
+            if !domainRules.contains(rule) {
+                domainRules.append(rule)
             }
         }
         if !domainRules.isEmpty {
@@ -274,7 +342,7 @@ public enum XrayBridge {
         let remoteDns = buildRemoteDohServers(from: dnsServers)
         var dnsDict: [String: Any] = [
             "servers": remoteDns,
-            "queryStrategy": "UseIPv4",
+            "queryStrategy": domainStrategy,
             "enableParallelQuery": true
         ]
         // Bootstrap host mapping prevents circular DNS deadlock for domain-based proxy servers
@@ -285,7 +353,6 @@ public enum XrayBridge {
             if ipOnlyHost.hasPrefix("[") && ipOnlyHost.hasSuffix("]") {
                 ipOnlyHost = String(ipOnlyHost.dropFirst().dropLast())
             }
-            // Only map if host is a domain name (not raw IP)
             var testV4 = in_addr()
             var testV6 = in6_addr()
             let isV4 = ipOnlyHost.withCString { inet_pton(AF_INET, $0, &testV4) == 1 }
@@ -358,7 +425,6 @@ public enum XrayBridge {
         guard !shareLinks.isEmpty else { return [] }
         var allResults: [Int?] = Array(repeating: nil, count: shareLinks.count)
 
-        // Convert share links to minimal ping configs (each link = 1 outbound)
         var prepared: [(index: Int, cfgStr: String)] = []
         for (idx, link) in shareLinks.enumerated() {
             let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)

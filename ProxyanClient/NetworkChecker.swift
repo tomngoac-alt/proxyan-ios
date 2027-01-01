@@ -7,6 +7,12 @@ struct PublicIpInfo: Equatable {
     let isp: String
 }
 
+struct SubscriptionFetchOutput {
+    let profiles: [SavedProxyProfile]
+    let quota: SubscriptionQuota?
+    let suggestedName: String
+}
+
 enum NetworkChecker {
     private static let pingQueue = DispatchQueue(label: "com.proxyan.client.ping", attributes: .concurrent)
 
@@ -15,7 +21,9 @@ enum NetworkChecker {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         guard !cleanHost.isEmpty, let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), (1...65535).contains(port) else {
-            completion(nil)
+            DispatchQueue.main.async {
+                completion(nil)
+            }
             return
         }
 
@@ -95,7 +103,7 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.1", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,
@@ -145,19 +153,69 @@ enum NetworkChecker {
         return SubscriptionQuota(upload: upload, download: download, total: total, expireEpoch: expire)
     }
 
-    /// Parses raw subscription text (plaintext or base64) into SavedProxyProfiles.
-    static func parseSubscriptionText(_ rawText: String) -> [SavedProxyProfile] {
+    /// Extracts subscription title from `profile-title` header (supports `base64:...`) or URL host.
+    private static func extractSuggestedSubName(from response: HTTPURLResponse?, fallbackUrl: URL) -> String {
+        if let rawTitle = response?.value(forHTTPHeaderField: "profile-title")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawTitle.isEmpty {
+            if rawTitle.lowercased().hasPrefix("base64:") {
+                let b64 = String(rawTitle.dropFirst("base64:".count))
+                if let d = NetworkDiagnostics.decodeBase64Flexible(b64),
+                   let s = String(data: d, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !s.isEmpty {
+                    return s
+                }
+            } else {
+                return rawTitle
+            }
+        }
+        return fallbackUrl.host ?? "Gói Sub"
+    }
+
+    /// Parses raw subscription text (plaintext share links, base64 share links, OR Clash/Mihomo YAML `proxies:`)
+    /// into `[SavedProxyProfile]`, stamping optional `subscriptionId` and `groupName`.
+    static func parseSubscriptionText(
+        _ rawText: String,
+        subscriptionId: UUID? = nil,
+        groupName: String? = nil
+    ) -> [SavedProxyProfile] {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+
+        func stamp(_ items: [SavedProxyProfile]) -> [SavedProxyProfile] {
+            guard subscriptionId != nil || groupName != nil else { return items }
+            return items.map { item in
+                var copy = item
+                copy.subscriptionId = subscriptionId
+                copy.groupName = groupName
+                return copy
+            }
+        }
+
+        // 1. Direct Clash / Mihomo YAML
+        if ClashYamlParser.looksLikeClashYaml(trimmed) {
+            let clashProfiles = ClashYamlParser.parseProxies(from: trimmed)
+            if !clashProfiles.isEmpty {
+                return stamp(clashProfiles)
+            }
+        }
+
+        // 2. Base64-encoded subscription (could decode to share links OR Clash YAML)
         let decodedText: String
         if !trimmed.contains("://"),
            let b64Data = NetworkDiagnostics.decodeBase64Flexible(trimmed),
            let s = String(data: b64Data, encoding: .utf8) {
+            if ClashYamlParser.looksLikeClashYaml(s) {
+                let clashProfiles = ClashYamlParser.parseProxies(from: s)
+                if !clashProfiles.isEmpty {
+                    return stamp(clashProfiles)
+                }
+            }
             decodedText = s
         } else {
             decodedText = trimmed
         }
 
+        // 3. Line-by-line URI list
         var results: [SavedProxyProfile] = []
         var seenRaw = Set<String>()
         for line in decodedText.components(separatedBy: .newlines) {
@@ -169,17 +227,26 @@ enum NetworkChecker {
                 if seenRaw.contains(key) { continue }
                 seenRaw.insert(key)
                 let name = parsed.name ?? "\(parsed.config.protocolType.badge) \(parsed.config.host):\(parsed.config.port)"
-                results.append(SavedProxyProfile(name: name, config: parsed.config))
+                results.append(
+                    SavedProxyProfile(
+                        name: name,
+                        config: parsed.config,
+                        subscriptionId: subscriptionId,
+                        groupName: groupName
+                    )
+                )
             }
         }
         return results
     }
 
-    /// Fetches a Happ/v2Ray-style subscription URL (plain text or base64 list of share links)
-    /// and parses subscription-userinfo quota header if present.
+    /// Fetches a V2Ray / Happ / Shadowrocket / Clash YAML subscription URL,
+    /// automatically falling back to Clash.Meta User-Agent if the server only serves Clash configs.
     static func importSubscription(
         urlString: String,
-        completion: @escaping (Result<([SavedProxyProfile], SubscriptionQuota?), Error>) -> Void
+        subscriptionId: UUID? = nil,
+        preferredName: String? = nil,
+        completion: @escaping (Result<SubscriptionFetchOutput, Error>) -> Void
     ) {
         let clean = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: clean), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
@@ -188,40 +255,55 @@ enum NetworkChecker {
         }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 12.0
-        cfg.timeoutIntervalForResource = 20.0
+        cfg.timeoutIntervalForResource = 22.0
         let session = URLSession(configuration: cfg)
 
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 12.0
-        // v2rayN UA tells panel servers to return standard base64 share links instead of Clash YAML
-        req.setValue("v2rayN/6.0 Proxyan-iOS/5.0", forHTTPHeaderField: "User-Agent")
-        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        func performFetch(userAgent: String, allowClashRetry: Bool) {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12.0
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("*/*", forHTTPHeaderField: "Accept")
 
-        session.dataTask(with: req) { data, response, error in
-            if let error = error {
-                DispatchQueue.main.async { completion(.failure(error)) }
-                return
-            }
-            guard let data = data, let rawText = String(data: data, encoding: .utf8) else {
-                DispatchQueue.main.async { completion(.failure(URLError(.cannotDecodeContentData))) }
-                return
-            }
-            let quota = parseQuotaHeader((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "subscription-userinfo"))
-            let results = parseSubscriptionText(rawText)
-
-            DispatchQueue.main.async {
-                if results.isEmpty {
-                    let lower = rawText.lowercased()
-                    let hint = lower.contains("proxies:") ? " (Đây có vẻ là định dạng Clash YAML — hãy dùng link Sub chuẩn V2Ray/Happ)" : ""
-                    completion(.failure(NSError(
-                        domain: "com.proxyan.client",
-                        code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy link VLESS/VMess/Trojan/SS/HY2/WG/SOCKS5/HTTP nào trong Subscription\(hint)"]
-                    )))
-                } else {
-                    completion(.success((results, quota)))
+            session.dataTask(with: req) { data, response, error in
+                if let error = error {
+                    DispatchQueue.main.async { completion(.failure(error)) }
+                    return
                 }
-            }
-        }.resume()
+                guard let data = data, let rawText = String(data: data, encoding: .utf8) else {
+                    DispatchQueue.main.async { completion(.failure(URLError(.cannotDecodeContentData))) }
+                    return
+                }
+
+                let httpResp = response as? HTTPURLResponse
+                let quota = parseQuotaHeader(httpResp?.value(forHTTPHeaderField: "subscription-userinfo"))
+                let cleanPreferred = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let finalName = cleanPreferred.isEmpty ? extractSuggestedSubName(from: httpResp, fallbackUrl: url) : cleanPreferred
+                let results = parseSubscriptionText(rawText, subscriptionId: subscriptionId, groupName: finalName)
+
+                if results.isEmpty && allowClashRetry {
+                    // Retry once with Clash.Meta UA for panels that reject v2rayN UA
+                    performFetch(userAgent: "clash.meta/1.18 Proxyan-iOS/5.1", allowClashRetry: false)
+                    return
+                }
+
+                DispatchQueue.main.async {
+                    if results.isEmpty {
+                        completion(.failure(NSError(
+                            domain: "com.proxyan.client",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy máy chủ hợp lệ nào trong Subscription (đã thử cả V2Ray/Base64 và Clash YAML)"]
+                        )))
+                    } else {
+                        completion(.success(SubscriptionFetchOutput(
+                            profiles: results,
+                            quota: quota,
+                            suggestedName: finalName
+                        )))
+                    }
+                }
+            }.resume()
+        }
+
+        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.1", allowClashRetry: true)
     }
 }

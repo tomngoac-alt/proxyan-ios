@@ -14,11 +14,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var connectedAtEpoch: TimeInterval = 0
     private var flushTimer: DispatchSourceTimer?
 
+    // KVO observer on `defaultPath` to recover automatically on Wi-Fi <-> 4G handoff / wake from sleep
+    private static var defaultPathKvoContext: UInt8 = 0
+    private let pathObserverLock = NSLock()
+    private var isObservingDefaultPath: Bool = false
+    private var lastSatisfiedPath: NWPath?
+    private var pathResetWork: DispatchWorkItem?
+    private let pathMonitorQueue = DispatchQueue(label: "com.proxyan.client.tunnel.path", qos: .utility)
+
     private let localXraySocksPort = 10808
     private let localXrayHttpPort = 10809
 
+    deinit {
+        stopPathObserver()
+    }
+
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         XrayBridge.configureLowMemory()
+        stopPathObserver()
 
         let cfg: ProxyConfigModel = {
             if let proto = self.protocolConfiguration as? NETunnelProviderProtocol,
@@ -65,6 +78,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 1. Pre-resolve server IPs (IPv4 + IPv6) BEFORE bringing up TUN so outbound proxy traffic never loops.
         // This also acts as DNS bootstrap for domain-based proxy servers in Xray mode.
         let resolved = NetworkDiagnostics.resolveIPAddresses(for: host)
+        let isIPv6OnlyServer = resolved.ipv4.isEmpty && !resolved.ipv6.isEmpty
 
         // 2. If protocol uses Xray-core (VLESS / VMess / Trojan / SS / HY2 / WG), start local Xray on 127.0.0.1:10808
         if cfg.protocolType.usesXrayCore {
@@ -89,8 +103,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 bypassDomains: bypassList,
                 enableUdp: cfg.enableUdp,
                 blockAds: cfg.blockAds,
+                routingMode: cfg.routingMode,
                 bootstrapHost: host,
-                bootstrapIPs: bootstrapIPs
+                bootstrapIPs: bootstrapIPs,
+                isIPv6OnlyServer: isIPv6OnlyServer
             ) {
             case .failure(let err):
                 SharedStore.appendLog("LỖI cấu hình Xray: \(err.localizedDescription)")
@@ -147,8 +163,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             proxy.httpsServer = server
             proxy.matchDomains = [""]
             proxy.excludeSimpleHostnames = true
-            if !bypassList.isEmpty {
-                proxy.exceptionList = bypassList
+
+            var exceptions = bypassList
+            if cfg.routingMode == .bypassVN {
+                for pat in XrayBridge.httpModeVnExceptionDomains where !exceptions.contains(pat) {
+                    exceptions.append(pat)
+                }
+            }
+            if !exceptions.isEmpty {
+                proxy.exceptionList = exceptions
             }
             settings.proxySettings = proxy
         } else {
@@ -236,17 +259,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     }
                 }
                 self.startTrafficFlushTimer()
-                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) → \(host):\(cfg.port) (IPv4:\(resolved.ipv4.count), IPv6:\(resolved.ipv6.count))")
+                let modeLabel = cfg.routingMode == .bypassVN ? "BypassVN" : "Global"
+                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
             } else {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }
 
+            self.startPathObserver()
             completionHandler(nil)
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         isStopping = true
+        stopPathObserver()
         flushTimer?.cancel()
         flushTimer = nil
         if tun2socksStarted {
@@ -292,6 +318,71 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         completionHandler?(nil)
     }
+
+    // MARK: - Network Handoff Recovery (`defaultPath` KVO)
+
+    private func startPathObserver() {
+        pathObserverLock.lock()
+        defer { pathObserverLock.unlock() }
+        guard !isObservingDefaultPath else { return }
+        lastSatisfiedPath = self.defaultPath
+        addObserver(self, forKeyPath: "defaultPath", options: [.new], context: &Self.defaultPathKvoContext)
+        isObservingDefaultPath = true
+    }
+
+    private func stopPathObserver() {
+        pathObserverLock.lock()
+        pathResetWork?.cancel()
+        pathResetWork = nil
+        lastSatisfiedPath = nil
+        let wasObserving = isObservingDefaultPath
+        isObservingDefaultPath = false
+        pathObserverLock.unlock()
+
+        if wasObserving {
+            removeObserver(self, forKeyPath: "defaultPath", context: &Self.defaultPathKvoContext)
+        }
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?,
+        of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        guard context == &Self.defaultPathKvoContext else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
+        guard !isStopping, let newPath = self.defaultPath, newPath.status == .satisfied else {
+            return
+        }
+        pathObserverLock.lock()
+        if let prev = lastSatisfiedPath, newPath.isEqual(to: prev) {
+            pathObserverLock.unlock()
+            return
+        }
+        let hadPrevious = (lastSatisfiedPath != nil)
+        lastSatisfiedPath = newPath
+        pathResetWork?.cancel()
+        guard hadPrevious else {
+            pathObserverLock.unlock()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isStopping else { return }
+            if self.xrayStarted {
+                XrayBridge.resetConnections()
+            }
+            let netLabel = newPath.isExpensive ? "4G/Di động" : "Wi-Fi"
+            SharedStore.appendLog("Đổi mạng (\(netLabel)) → Đã tự làm mới kết nối chống treo")
+        }
+        pathResetWork = work
+        pathObserverLock.unlock()
+        pathMonitorQueue.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    // MARK: - Helpers
 
     private func buildHevSocks5Yaml(
         host: String,

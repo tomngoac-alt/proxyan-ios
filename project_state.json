@@ -1,0 +1,57 @@
+{
+  "app_overview": "Proxyan Client iOS: app VPN/Proxy cài qua TrollStore (iPhone 7 Plus, iOS 15.8.8), giao diện kiểu Shadowrocket/Happ/v2RayTun. Kết nối tới Proxyan Android (hotspot SOCKS5/HTTP) và các node VLESS/VMess/Trojan/SS/Hysteria2/WireGuard. Công nghệ: SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (static libXray.a qua CGoInvoke, apiVersion 3), Tun2SocksKit (hev-socks5-tunnel, pin commit 40ec5b39), XcodeGen, build trên GitHub Actions macOS (repo tomngoac-alt/proxyan-ios).",
+  "architecture_and_files": [
+    "project.yml - XcodeGen spec, iOS 15.0, v5.0 build 7; link libXray.a (-lXray -lresolv); INFOPLIST_FILE tường minh + excludes; KHÔNG dùng key info:/entitlements:",
+    ".github/workflows/build-ipa.yml - tải libXray ios-arm64, xcodegen, xcodebuild unsigned, verify NSExtension, ad-hoc codesign kèm entitlements XML+DER, đóng gói .ipa/.tipa, tạo release v5.0",
+    "Shared/ProxyProfile.swift - ProxyProtocol (8 loại), ProxyConfigModel (decoder tương thích ngược, blockAds), SavedProxyProfile, TunnelStatsPayload, SubscriptionQuota, NetworkDiagnostics (detectWifiSubnet, resolveIPAddresses v4+v6, parseAnyProxyUri, isLikelySubscriptionURL, decodeBase64Flexible), SharedStore (App Group, có lock, log, lifetime traffic, RAM)",
+    "Shared/XrayBridge.swift - bọc CGoInvoke có NSLock; buildXrayConfig (socks-in 127.0.0.1:10808, DoH qua proxy, dns-out, bootstrap hosts chống DNS loop, AdBlock, bypass domains/LAN, chặn UDP tùy chọn); pingBatch tối đa 5 node/lần; validate/reset/state",
+    "PacketTunnel/PacketTunnelProvider.swift - chế độ HTTP (NEProxySettings) / SOCKS5 / Xray; TUN dual-stack IPv4+IPv6; loại trừ IP server + subnet Wi-Fi; chờ cổng Xray mở; YAML hev (max-session-count 140); message stats/reset_connections; DoT khi tắt UDP",
+    "PacketTunnel/Info.plist + PacketTunnel.entitlements - NSExtension packet-tunnel; TROLLTROLL app-id/team-id, packet-tunnel-provider, group.com.proxyan.client",
+    "ProxyanClient/VPNManager.swift - TelemetryModel tách riêng (tick 2s), kết nối/ngắt, đổi server chờ .disconnected thật, pingProfile/pingAll (TCP + Xray batch), kiểm tra IP có retry",
+    "ProxyanClient/ContentView.swift - 3 tab (Trang chủ/Quy tắc/Cài đặt) tách subview chống lag; danh sách server có tìm kiếm, sắp xếp theo ping, xác nhận xóa; editor chọn giao thức dạng pill; modal Subscription",
+    "ProxyanClient/NetworkChecker.swift - TCP ping, IP công khai (ipwho.is + ipify), import Subscription (UA v2rayN, header subscription-userinfo, khử trùng lặp)",
+    "ProxyanClient/UpdateChecker.swift - kiểm tra GitHub release mới, cài 1 chạm qua TrollStore (apple-magnifier://) hoặc tải .ipa",
+    "ProxyanClient/QRScannerView.swift - quét QR, xin quyền camera, khung hướng dẫn",
+    "ProxyanClient-TrollStore.ipa / .tipa - bản build v5.0 (~24.7 MB) đã tải về thư mục gốc",
+    "Script upload (ngoài dự án): C:/Users/APC/.gemini/antigravity/brain/d4429bbc-2787-417c-aa32-9b5d11c6989d/scratch/upload_to_github.py - đẩy toàn bộ file lên repo và kích hoạt workflow"
+  ],
+  "completed_features": [
+    "Sửa lỗi 'permission denied' khi lưu cấu hình VPN trên TrollStore (entitlements TROLLTROLL + codesign XML/DER)",
+    "Sửa lỗi tunnel không bật trên iOS 15.8.8 (NSExtension bị xóa, tunnelRemoteAddress phải là IP số 127.0.0.1)",
+    "Hỗ trợ đầy đủ VLESS/VMess/Trojan/SS/Hysteria2/WireGuard qua Xray-core, cùng SOCKS5/HTTP tới Proxyan Android",
+    "Nhập cấu hình: dán link, quét QR, Subscription URL (base64/text), tự dò IP hotspot Android, copy link",
+    "Ping thật (HTTPS 204 qua Xray pingBatch) + TCP ping, sắp xếp theo ping",
+    "Tab Quy tắc: UDP, bỏ qua LAN, AdBlock, DNS preset, MTU, tên miền bỏ qua, reset kết nối/cache DNS",
+    "Tab Cài đặt: On-Demand, tự kiểm tra IP, thống kê dung lượng, hạn mức Subscription, chẩn đoán, nhật ký",
+    "Tự cập nhật: kiểm tra GitHub release, cài qua TrollStore",
+    "v5.0 audit & tối ưu: chống DNS loop, IPv6 dual-stack, sửa bật/tắt UDP ở chế độ Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa CGo/SharedStore chống race, ping theo lô giảm RAM",
+    "Build v5.0 thành công (run 53101559210), đã kiểm tra IPA có NSExtension và version 5.0 build 7"
+  ],
+  "current_task": {
+    "working_on": "Bàn giao bản v5.0 (audit toàn bộ lỗi, điểm yếu, lag và nâng cấp)",
+    "exact_status": "Code đã viết xong và build thành công; IPA/TIPA v5.0 đã tải về thư mục gốc và release tại https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.0. CHƯA được test thực tế trên iPhone 7 Plus.",
+    "known_bugs": "Chưa xác nhận trên máy thật: bootstrap hosts DNS, DoH qua proxy, IPv6 dual-stack, AdBlock, Hysteria2/WireGuard. Subscription dạng Clash YAML chưa hỗ trợ. Chế độ HTTP không có thống kê tốc độ (hiển thị --)."
+  },
+  "next_steps": [
+    "Cài ProxyanClient-TrollStore.tipa qua TrollStore lên iPhone 7 Plus, test kết nối SOCKS5 Android và một node VLESS/VMess",
+    "Nếu lỗi: copy Nhật ký trong tab Cài đặt gửi lại để sửa, rồi chạy upload_to_github.py và theo dõi bằng gh run watch",
+    "Kiểm tra RAM tunnel hiển thị ở trang chủ (phải dưới ~45 MB) khi dùng lâu và khi Ping tất cả"
+  ],
+  "coding_rules": "Trả lời bằng tiếng Việt. Giữ iOS 15.0, tunnelRemoteAddress luôn '127.0.0.1', giữ entitlements TROLLTROLL và bước ad-hoc codesign (--sign - --generate-entitlement-der) vì TrollStore cần để chạy VPN (không cần chứng chỉ Apple trả phí). Không dùng info:/entitlements: trong project.yml. Không link cùng lúc LibXray.xcframework và HevSocks5Tunnel.xcframework (trùng module.modulemap). Dữ liệu dùng chung qua SharedStore (App Group group.com.proxyan.client). Telemetry tần suất cao chỉ để trong TelemetryModel và subview nhỏ. Mọi lời gọi CGoInvoke đi qua XrayBridge (có khóa). Cập nhật @Published chỉ trên main thread. Tăng version ở project.yml, 2 Info.plist và tag release trong build-ipa.yml mỗi lần phát hành.",
+  "conversation_summary": {
+    "user_requests": [
+      "Tạo app iOS kết nối proxy tới Proxyan Android, cài bằng TrollStore trên iPhone 7 Plus iOS 15.8.8",
+      "Sửa lỗi VPN báo không có quyền và không bật được",
+      "Làm giống Happ/v2RayTun/Shadowrocket: hỗ trợ VLESS/VMess thay vì chỉ SOCKS5, thêm cấu hình VPN đầy đủ",
+      "Giảm lag, thêm tự cập nhật/tải IPA mới",
+      "Hỏi cách cài trên máy không có TrollStore, về ESign, khóa theo UUID máy, giải pháp miễn phí",
+      "Tìm toàn bộ lỗi, điểm yếu, lag và nâng cấp (v5.0); lưu ý không cần chứng chỉ ký vì dùng TrollStore"
+    ],
+    "assistant_help": [
+      "Dựng toàn bộ dự án Swift/XcodeGen và pipeline GitHub Actions tự build và phát hành IPA/TIPA",
+      "Sửa lần lượt các lỗi quyền, entitlements, NSExtension, tunnelRemoteAddress, trùng modulemap, checksum SPM",
+      "Tích hợp Xray-core (libXray) + Tun2SocksKit, giao diện 3 tab kiểu Shadowrocket",
+      "Phát hành v4.1 (giảm lag, tự cập nhật) và v5.0 (audit toàn diện), tải IPA về máy"
+    ]
+  }
+}

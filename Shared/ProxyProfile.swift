@@ -49,6 +49,29 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public enum RoutingMode: String, Codable, CaseIterable, Identifiable {
+    case global = "global"
+    case bypassVN = "bypass_vn"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .global: return "🌏 Toàn cục"
+        case .bypassVN: return "🇻🇳 Bỏ qua VN"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .global:
+            return "Toàn cục — Mọi lưu lượng quốc tế & trong nước đi qua VPN"
+        case .bypassVN:
+            return "Thông minh — Web .vn, Ngân hàng VN, Zalo, VNeID, MoMo đi trực tiếp"
+        }
+    }
+}
+
 public struct ProxyConfigModel: Codable, Equatable {
     public var protocolType: ProxyProtocol
     public var rawUri: String
@@ -63,6 +86,7 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var bypassDomains: String
     public var mtu: Int
     public var blockAds: Bool
+    public var routingMode: RoutingMode
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -77,7 +101,8 @@ public struct ProxyConfigModel: Codable, Equatable {
         onDemandKeepAlive: Bool = false,
         bypassDomains: String = "captive.apple.com, *.local",
         mtu: Int = 1500,
-        blockAds: Bool = true
+        blockAds: Bool = true,
+        routingMode: RoutingMode = .global
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -92,14 +117,15 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.bypassDomains = bypassDomains
         self.mtu = mtu
         self.blockAds = blockAds
+        self.routingMode = routingMode
     }
 
     private enum CodingKeys: String, CodingKey {
         case protocolType, rawUri, host, port, username, password, dnsServer
-        case enableUdp, bypassLan, onDemandKeepAlive, bypassDomains, mtu, blockAds
+        case enableUdp, bypassLan, onDemandKeepAlive, bypassDomains, mtu, blockAds, routingMode
     }
 
-    /// Backward-compatible decoder so v4.1 saved profiles/configs upgrade seamlessly to v5.0
+    /// Backward-compatible decoder so v4.1/v5.0 saved profiles upgrade seamlessly to v5.1
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
@@ -115,6 +141,18 @@ public struct ProxyConfigModel: Codable, Equatable {
         bypassDomains = try c.decodeIfPresent(String.self, forKey: .bypassDomains) ?? "captive.apple.com, *.local"
         mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? 1500
         blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? true
+        routingMode = try c.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .global
+    }
+
+    /// Checks if routing/tunnel rules differ between two configs (used to prompt 1-tap reconnect)
+    public func hasRoutingDiff(from other: ProxyConfigModel) -> Bool {
+        return routingMode != other.routingMode ||
+            enableUdp != other.enableUdp ||
+            bypassLan != other.bypassLan ||
+            blockAds != other.blockAds ||
+            dnsServer.trimmingCharacters(in: .whitespaces) != other.dnsServer.trimmingCharacters(in: .whitespaces) ||
+            mtu != other.mtu ||
+            bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces)
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -141,11 +179,73 @@ public struct SavedProxyProfile: Codable, Identifiable, Equatable {
     public var id: UUID
     public var name: String
     public var config: ProxyConfigModel
+    public var subscriptionId: UUID?
+    public var groupName: String?
 
-    public init(id: UUID = UUID(), name: String, config: ProxyConfigModel) {
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        config: ProxyConfigModel,
+        subscriptionId: UUID? = nil,
+        groupName: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.config = config
+        self.subscriptionId = subscriptionId
+        self.groupName = groupName
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, config, subscriptionId, groupName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Máy chủ"
+        config = try c.decodeIfPresent(ProxyConfigModel.self, forKey: .config) ?? ProxyConfigModel()
+        subscriptionId = try c.decodeIfPresent(UUID.self, forKey: .subscriptionId)
+        groupName = try c.decodeIfPresent(String.self, forKey: .groupName)
+    }
+}
+
+public struct SubscriptionQuota: Codable, Equatable {
+    public let upload: UInt64?
+    public let download: UInt64?
+    public let total: UInt64?
+    public let expireEpoch: TimeInterval?
+
+    public init(upload: UInt64?, download: UInt64?, total: UInt64?, expireEpoch: TimeInterval?) {
+        self.upload = upload
+        self.download = download
+        self.total = total
+        self.expireEpoch = expireEpoch
+    }
+}
+
+public struct SubscriptionGroup: Codable, Identifiable, Equatable {
+    public var id: UUID
+    public var name: String
+    public var url: String
+    public var updatedAtEpoch: TimeInterval
+    public var quota: SubscriptionQuota?
+    public var nodeCount: Int
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        url: String,
+        updatedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
+        quota: SubscriptionQuota? = nil,
+        nodeCount: Int = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.updatedAtEpoch = updatedAtEpoch
+        self.quota = quota
+        self.nodeCount = nodeCount
     }
 }
 
@@ -184,17 +284,573 @@ public struct WifiSubnetInfo {
     public let suggestedGatewayIp: String
 }
 
-public struct SubscriptionQuota: Codable, Equatable {
-    public let upload: UInt64?
-    public let download: UInt64?
-    public let total: UInt64?
-    public let expireEpoch: TimeInterval?
+// MARK: - Built-in Lightweight Clash / Mihomo YAML Proxy Parser (Zero external deps)
 
-    public init(upload: UInt64?, download: UInt64?, total: UInt64?, expireEpoch: TimeInterval?) {
-        self.upload = upload
-        self.download = download
-        self.total = total
-        self.expireEpoch = expireEpoch
+public enum ClashYamlParser {
+    /// Returns true if raw text looks like a Clash/Mihomo YAML config with a `proxies:` section.
+    public static func looksLikeClashYaml(_ text: String) -> Bool {
+        for rawLine in text.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed == "proxies:" || trimmed.hasPrefix("proxies: #") || trimmed.hasPrefix("proxies:#") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Parses a Clash/Mihomo YAML document into `[SavedProxyProfile]`.
+    public static func parseProxies(from yamlText: String) -> [SavedProxyProfile] {
+        let lines = yamlText.components(separatedBy: .newlines)
+        var inProxies = false
+        var rawItems: [[(indent: Int, text: String)]] = []
+        var currentBlock: [(indent: Int, text: String)] = []
+        var flowAccumulator = ""
+        var flowBraceDepth = 0
+        var listDashIndent: Int? = nil
+
+        func flushCurrentBlock() {
+            if !currentBlock.isEmpty {
+                rawItems.append(currentBlock)
+                currentBlock = []
+            }
+        }
+
+        for rawLine in lines {
+            let cleanLine = rawLine.replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\u{FEFF}", with: "")
+            let trimmed = cleanLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+
+            let indent = cleanLine.prefix(while: { $0 == " " || $0 == "\t" }).count
+
+            if !inProxies {
+                if trimmed == "proxies:" || trimmed.hasPrefix("proxies: #") || trimmed.hasPrefix("proxies:#") {
+                    inProxies = true
+                }
+                continue
+            }
+
+            // Continue accumulating multi-line flow item `- { ... }`
+            if flowBraceDepth > 0 {
+                flowAccumulator += " " + trimmed
+                flowBraceDepth += braceDelta(in: trimmed)
+                if flowBraceDepth <= 0 {
+                    flowBraceDepth = 0
+                    rawItems.append([(0, flowAccumulator)])
+                    flowAccumulator = ""
+                }
+                continue
+            }
+
+            // Detect exit from `proxies:` section into another top-level YAML key (e.g. `proxy-groups:`, `rules:`)
+            if indent == 0 && !trimmed.hasPrefix("-") {
+                flushCurrentBlock()
+                break
+            }
+            if let dashIndent = listDashIndent, indent < dashIndent && !trimmed.hasPrefix("-") {
+                flushCurrentBlock()
+                break
+            }
+
+            // New list entry `- ...`
+            if trimmed == "-" || trimmed.hasPrefix("- ") || trimmed.hasPrefix("-{") {
+                if listDashIndent == nil || indent <= (listDashIndent ?? 0) {
+                    listDashIndent = indent
+                    flushCurrentBlock()
+
+                    let afterDash = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces)
+                    if afterDash.hasPrefix("{") {
+                        let delta = braceDelta(in: afterDash)
+                        if delta <= 0 {
+                            rawItems.append([(0, afterDash)])
+                        } else {
+                            flowAccumulator = afterDash
+                            flowBraceDepth = delta
+                        }
+                    } else if !afterDash.isEmpty {
+                        currentBlock.append((indent + 2, afterDash))
+                    }
+                    continue
+                }
+            }
+
+            if !currentBlock.isEmpty {
+                currentBlock.append((indent, trimmed))
+            }
+        }
+        flushCurrentBlock()
+
+        var profiles: [SavedProxyProfile] = []
+        var seenKeys = Set<String>()
+
+        for itemLines in rawItems {
+            let dict: [String: Any]
+            if itemLines.count == 1, itemLines[0].text.hasPrefix("{") {
+                dict = parseFlowMap(itemLines[0].text)
+            } else {
+                dict = parseBlockMap(itemLines)
+            }
+            guard let converted = convertProxyDict(dict) else { continue }
+            let dedupKey = "\(converted.config.protocolType.rawValue)|\(converted.config.host):\(converted.config.port)|\(converted.config.rawUri)"
+            if seenKeys.contains(dedupKey) { continue }
+            seenKeys.insert(dedupKey)
+            profiles.append(SavedProxyProfile(name: converted.name, config: converted.config))
+        }
+
+        return profiles
+    }
+
+    // MARK: - Low-level YAML Subset Helpers
+
+    private static func braceDelta(in s: String) -> Int {
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        var prevEscape = false
+        for ch in s {
+            if prevEscape {
+                prevEscape = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                prevEscape = true
+                continue
+            }
+            if ch == "'" && !inDouble { inSingle.toggle(); continue }
+            if ch == "\"" && !inSingle { inDouble.toggle(); continue }
+            if !inSingle && !inDouble {
+                if ch == "{" { depth += 1 }
+                else if ch == "}" { depth -= 1 }
+            }
+        }
+        return depth
+    }
+
+    private static func parseFlowMap(_ raw: String) -> [String: Any] {
+        var inner = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if inner.hasPrefix("{") { inner.removeFirst() }
+        if inner.hasSuffix("}") { inner.removeLast() }
+        let parts = splitTopLevel(inner, separator: ",")
+        var result: [String: Any] = [:]
+        for part in parts {
+            guard let (k, vRaw) = splitFirstKeyValue(part) else { continue }
+            result[k] = parseScalarOrFlowValue(vRaw)
+        }
+        return result
+    }
+
+    private static func parseFlowArray(_ raw: String) -> [String] {
+        var inner = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if inner.hasPrefix("[") { inner.removeFirst() }
+        if inner.hasSuffix("]") { inner.removeLast() }
+        return splitTopLevel(inner, separator: ",")
+            .map { unquoteScalar($0) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func parseBlockMap(_ lines: [(indent: Int, text: String)]) -> [String: Any] {
+        guard !lines.isEmpty else { return [:] }
+        var result: [String: Any] = [:]
+        let baseIndent = lines[0].indent
+        var idx = 0
+
+        while idx < lines.count {
+            let cur = lines[idx]
+            if cur.indent < baseIndent {
+                idx += 1
+                continue
+            }
+            guard let (key, valPart) = splitFirstKeyValue(cur.text) else {
+                idx += 1
+                continue
+            }
+            if !valPart.isEmpty {
+                result[key] = parseScalarOrFlowValue(valPart)
+                idx += 1
+            } else {
+                // Collect nested indented children
+                var children: [(indent: Int, text: String)] = []
+                var nextIdx = idx + 1
+                while nextIdx < lines.count && lines[nextIdx].indent > cur.indent {
+                    children.append(lines[nextIdx])
+                    nextIdx += 1
+                }
+                if let firstChild = children.first {
+                    if firstChild.text.hasPrefix("- ") || firstChild.text == "-" {
+                        let arr = children.compactMap { line -> String? in
+                            guard line.text.hasPrefix("-") else { return nil }
+                            let s = unquoteScalar(String(line.text.dropFirst()).trimmingCharacters(in: .whitespaces))
+                            return s.isEmpty ? nil : s
+                        }
+                        result[key] = arr
+                    } else {
+                        result[key] = parseBlockMap(children)
+                    }
+                }
+                idx = nextIdx
+            }
+        }
+        return result
+    }
+
+    private static func parseScalarOrFlowValue(_ raw: String) -> Any {
+        let t = stripInlineComment(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.hasPrefix("{") && t.hasSuffix("}") {
+            return parseFlowMap(t)
+        }
+        if t.hasPrefix("[") && t.hasSuffix("]") {
+            return parseFlowArray(t)
+        }
+        return unquoteScalar(t)
+    }
+
+    private static func splitTopLevel(_ s: String, separator: Character) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        var prevEscape = false
+        var braceDepth = 0
+        var bracketDepth = 0
+
+        for ch in s {
+            if prevEscape {
+                current.append(ch)
+                prevEscape = false
+                continue
+            }
+            if ch == "\\" && inDouble {
+                current.append(ch)
+                prevEscape = true
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                current.append(ch)
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                current.append(ch)
+                continue
+            }
+            if !inSingle && !inDouble {
+                if ch == "{" { braceDepth += 1 }
+                else if ch == "}" { braceDepth = max(0, braceDepth - 1) }
+                else if ch == "[" { bracketDepth += 1 }
+                else if ch == "]" { bracketDepth = max(0, bracketDepth - 1) }
+                else if ch == separator && braceDepth == 0 && bracketDepth == 0 {
+                    parts.append(current)
+                    current = ""
+                    continue
+                }
+            }
+            current.append(ch)
+        }
+        if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append(current)
+        }
+        return parts
+    }
+
+    private static func splitFirstKeyValue(_ s: String) -> (String, String)? {
+        var inSingle = false
+        var inDouble = false
+        var prevEscape = false
+        let chars = Array(s)
+
+        for i in 0..<chars.count {
+            let ch = chars[i]
+            if prevEscape { prevEscape = false; continue }
+            if ch == "\\" && inDouble { prevEscape = true; continue }
+            if ch == "'" && !inDouble { inSingle.toggle(); continue }
+            if ch == "\"" && !inSingle { inDouble.toggle(); continue }
+            if ch == ":" && !inSingle && !inDouble {
+                let nextIsBoundary = (i + 1 == chars.count) || chars[i + 1] == " " || chars[i + 1] == "\t" || chars[i + 1] == "{" || chars[i + 1] == "[" || chars[i + 1] == "\"" || chars[i + 1] == "'"
+                if nextIsBoundary {
+                    let keyRaw = String(chars[0..<i]).trimmingCharacters(in: .whitespaces)
+                    let valRaw = (i + 1 < chars.count) ? String(chars[(i + 1)...]).trimmingCharacters(in: .whitespaces) : ""
+                    let cleanKey = unquoteScalar(keyRaw)
+                    guard !cleanKey.isEmpty else { return nil }
+                    return (cleanKey, valRaw)
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func stripInlineComment(_ s: String) -> String {
+        var inSingle = false
+        var inDouble = false
+        var prevEscape = false
+        let chars = Array(s)
+        for i in 0..<chars.count {
+            let ch = chars[i]
+            if prevEscape { prevEscape = false; continue }
+            if ch == "\\" && inDouble { prevEscape = true; continue }
+            if ch == "'" && !inDouble { inSingle.toggle(); continue }
+            if ch == "\"" && !inSingle { inDouble.toggle(); continue }
+            if ch == "#" && !inSingle && !inDouble && i > 0 && (chars[i - 1] == " " || chars[i - 1] == "\t") {
+                return String(chars[0..<i]).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return s
+    }
+
+    private static func unquoteScalar(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.count >= 2 else { return t }
+        if t.hasPrefix("\"") && t.hasSuffix("\"") {
+            let inner = String(t.dropFirst().dropLast())
+            return inner
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .replacingOccurrences(of: "\\n", with: "\n")
+        }
+        if t.hasPrefix("'") && t.hasSuffix("'") {
+            let inner = String(t.dropFirst().dropLast())
+            return inner.replacingOccurrences(of: "''", with: "'")
+        }
+        return t
+    }
+
+    // MARK: - Clash Dict -> Share URI / ProxyConfigModel Converter
+
+    private static func convertProxyDict(_ dict: [String: Any]) -> (name: String, config: ProxyConfigModel)? {
+        func str(_ key: String, in map: [String: Any] = dict) -> String? {
+            if let s = map[key] as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty || t == "null" || t == "~" ? nil : t
+            }
+            return nil
+        }
+
+        func findCaseInsensitive(_ target: String, in map: [String: Any]) -> String? {
+            for (k, v) in map where k.lowercased() == target.lowercased() {
+                if let s = v as? String, !s.isEmpty { return s }
+            }
+            return nil
+        }
+
+        func intVal(_ key: String, in map: [String: Any] = dict) -> Int? {
+            if let s = str(key, in: map) { return Int(s) }
+            if let n = map[key] as? Int { return n }
+            return nil
+        }
+
+        func boolVal(_ key: String, in map: [String: Any] = dict) -> Bool? {
+            guard let s = str(key, in: map)?.lowercased() else { return nil }
+            if s == "true" || s == "1" || s == "yes" { return true }
+            if s == "false" || s == "0" || s == "no" { return false }
+            return nil
+        }
+
+        func submap(_ key: String, in map: [String: Any] = dict) -> [String: Any]? {
+            return map[key] as? [String: Any]
+        }
+
+        func strList(_ key: String, in map: [String: Any] = dict) -> [String] {
+            if let arr = map[key] as? [String] { return arr }
+            if let s = str(key, in: map) {
+                return s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+            return []
+        }
+
+        guard let type = str("type")?.lowercased(),
+              let rawServer = str("server"),
+              let port = intVal("port"),
+              (1...65535).contains(port) else {
+            return nil
+        }
+
+        let host = rawServer.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !host.isEmpty else { return nil }
+        let urlHost = host.contains(":") ? "[\(host)]" : host
+        let name = str("name") ?? "\(type.uppercased()) \(host):\(port)"
+        let encName = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
+
+        let network = (str("network") ?? "tcp").lowercased()
+        let wsOpts = submap("ws-opts")
+        let wsHeaders = wsOpts.flatMap { submap("headers", in: $0) }
+        let wsPath = wsOpts.flatMap { str("path", in: $0) }
+        let wsHost = wsHeaders.flatMap { findCaseInsensitive("host", in: $0) } ?? wsOpts.flatMap { findCaseInsensitive("host", in: $0) }
+
+        let grpcOpts = submap("grpc-opts")
+        let grpcService = grpcOpts.flatMap { str("grpc-service-name", in: $0) }
+
+        let h2Opts = submap("h2-opts")
+        let h2Path = h2Opts.flatMap { strList("path", in: $0).first ?? str("path", in: $0) }
+        let h2Host = h2Opts.flatMap { strList("host", in: $0).first ?? str("host", in: $0) }
+
+        let realityOpts = submap("reality-opts")
+        let realityPubKey = realityOpts.flatMap { str("public-key", in: $0) }
+        let realityShortId = realityOpts.flatMap { str("short-id", in: $0) }
+
+        let sni = str("servername") ?? str("sni")
+        let fp = str("client-fingerprint")
+        let alpn = strList("alpn")
+        let insecure = boolVal("skip-cert-verify") == true
+
+        func buildQuery(_ pairs: [(String, String?)]) -> String {
+            var items: [URLQueryItem] = []
+            for (k, v) in pairs {
+                if let v = v, !v.isEmpty {
+                    items.append(URLQueryItem(name: k, value: v))
+                }
+            }
+            guard !items.isEmpty else { return "" }
+            var comp = URLComponents()
+            comp.queryItems = items
+            return comp.percentEncodedQuery.map { "?\($0)" } ?? ""
+        }
+
+        switch type {
+        case "vless":
+            guard let uuid = str("uuid") else { return nil }
+            let tlsEnabled = (boolVal("tls") == true) || (realityPubKey != nil)
+            let security: String = (realityPubKey != nil) ? "reality" : (tlsEnabled ? "tls" : "none")
+            let netType = (network == "h2") ? "http" : network
+            let tPath = wsPath ?? h2Path
+            let tHost = wsHost ?? h2Host
+            let q = buildQuery([
+                ("encryption", "none"),
+                ("security", security),
+                ("type", netType),
+                ("sni", sni ?? (tlsEnabled ? tHost : nil)),
+                ("fp", fp),
+                ("flow", str("flow")),
+                ("pbk", realityPubKey),
+                ("sid", realityShortId),
+                ("alpn", alpn.isEmpty ? nil : alpn.joined(separator: ",")),
+                ("allowInsecure", insecure ? "1" : nil),
+                ("path", tPath),
+                ("host", tHost),
+                ("serviceName", grpcService)
+            ])
+            let encUuid = uuid.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? uuid
+            let uri = "vless://\(encUuid)@\(urlHost):\(port)\(q)#\(encName)"
+            return (name, ProxyConfigModel(protocolType: .vless, rawUri: uri, host: host, port: port))
+
+        case "vmess":
+            guard let uuid = str("uuid") else { return nil }
+            let tlsEnabled = boolVal("tls") == true
+            let netType = (network == "http") ? "h2" : network
+            let tPath = wsPath ?? grpcService ?? h2Path ?? ""
+            let tHost = wsHost ?? h2Host ?? ""
+            var vmessObj: [String: Any] = [
+                "v": "2",
+                "ps": name,
+                "add": host,
+                "port": String(port),
+                "id": uuid,
+                "aid": String(intVal("alterId") ?? 0),
+                "scy": str("cipher") ?? "auto",
+                "net": netType,
+                "type": "none",
+                "host": tHost,
+                "path": tPath,
+                "tls": tlsEnabled ? "tls" : "",
+                "sni": sni ?? (tlsEnabled ? tHost : ""),
+                "alpn": alpn.joined(separator: ","),
+                "fp": fp ?? ""
+            ]
+            if insecure {
+                vmessObj["allowInsecure"] = 1
+            }
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: vmessObj) else { return nil }
+            let uri = "vmess://\(jsonData.base64EncodedString())"
+            return (name, ProxyConfigModel(protocolType: .vmess, rawUri: uri, host: host, port: port))
+
+        case "trojan":
+            guard let password = str("password") else { return nil }
+            let security: String = (realityPubKey != nil) ? "reality" : ((boolVal("tls") == false) ? "none" : "tls")
+            let netType = (network == "h2") ? "http" : network
+            let tPath = wsPath ?? h2Path
+            let tHost = wsHost ?? h2Host
+            let q = buildQuery([
+                ("security", security),
+                ("type", netType),
+                ("sni", sni ?? tHost),
+                ("fp", fp),
+                ("pbk", realityPubKey),
+                ("sid", realityShortId),
+                ("alpn", alpn.isEmpty ? nil : alpn.joined(separator: ",")),
+                ("allowInsecure", insecure ? "1" : nil),
+                ("path", tPath),
+                ("host", tHost),
+                ("serviceName", grpcService)
+            ])
+            let encPass = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+            let uri = "trojan://\(encPass)@\(urlHost):\(port)\(q)#\(encName)"
+            return (name, ProxyConfigModel(protocolType: .trojan, rawUri: uri, host: host, port: port))
+
+        case "ss", "shadowsocks":
+            guard let cipher = str("cipher"), let password = str("password") else { return nil }
+            guard let credData = "\(cipher):\(password)".data(using: .utf8) else { return nil }
+            let b64 = credData.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            let uri = "ss://\(b64)@\(urlHost):\(port)#\(encName)"
+            return (name, ProxyConfigModel(protocolType: .shadowsocks, rawUri: uri, host: host, port: port))
+
+        case "hysteria2", "hy2":
+            guard let password = str("password") ?? str("auth") else { return nil }
+            let q = buildQuery([
+                ("sni", sni),
+                ("insecure", insecure ? "1" : nil),
+                ("obfs", str("obfs")),
+                ("obfs-password", str("obfs-password")),
+                ("alpn", alpn.isEmpty ? nil : alpn.joined(separator: ","))
+            ])
+            let encPass = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+            let uri = "hysteria2://\(encPass)@\(urlHost):\(port)\(q)#\(encName)"
+            return (name, ProxyConfigModel(protocolType: .hysteria2, rawUri: uri, host: host, port: port))
+
+        case "wireguard", "wg":
+            guard let privKey = str("private-key"), let pubKey = str("public-key") else { return nil }
+            var addrParts: [String] = []
+            if let ip4 = str("ip") { addrParts.append(ip4) }
+            if let ip6 = str("ipv6") { addrParts.append(ip6) }
+            let reservedList = strList("reserved")
+            let q = buildQuery([
+                ("publickey", pubKey),
+                ("address", addrParts.isEmpty ? nil : addrParts.joined(separator: ",")),
+                ("mtu", intVal("mtu").map(String.init)),
+                ("reserved", reservedList.isEmpty ? nil : reservedList.joined(separator: ","))
+            ])
+            let encPriv = privKey.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? privKey
+            let uri = "wireguard://\(encPriv)@\(urlHost):\(port)\(q)#\(encName)"
+            return (name, ProxyConfigModel(protocolType: .wireguard, rawUri: uri, host: host, port: port))
+
+        case "socks5":
+            let cfg = ProxyConfigModel(
+                protocolType: .socks5,
+                rawUri: "",
+                host: host,
+                port: port,
+                username: str("username") ?? "",
+                password: str("password") ?? "",
+                enableUdp: boolVal("udp") ?? true
+            )
+            return (name, cfg)
+
+        case "http":
+            let cfg = ProxyConfigModel(
+                protocolType: .http,
+                rawUri: "",
+                host: host,
+                port: port,
+                username: str("username") ?? "",
+                password: str("password") ?? "",
+                enableUdp: false
+            )
+            return (name, cfg)
+
+        default:
+            return nil
+        }
     }
 }
 
@@ -308,18 +964,14 @@ public enum NetworkDiagnostics {
         guard !trimmed.contains("\n"), let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else {
             return false
         }
-        // Has userinfo (user:pass@host) -> single HTTP proxy URI
         if comp.user != nil { return false }
-        // Has explicit proxy port other than 80/443 -> likely single HTTP proxy
         if let p = comp.port, p != 80 && p != 443 { return false }
         let path = comp.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if path.isEmpty && comp.query == nil { return false }
         if trimmed.contains("#") && path.isEmpty { return false }
-        // Keywords strongly indicate subscription
-        if lower.contains("sub") || lower.contains("token") || lower.contains("subscribe") || lower.contains("client") {
+        if lower.contains("sub") || lower.contains("token") || lower.contains("subscribe") || lower.contains("client") || lower.contains("clash") || lower.contains(".yaml") || lower.contains(".yml") {
             return true
         }
-        // Any https URL with a non-trivial path is almost always a subscription URL
         return lower.hasPrefix("https://") && !path.isEmpty
     }
 
@@ -473,6 +1125,7 @@ public enum SharedStore {
     private static let keyProfiles = "proxyan_ios_profiles_v4"
     private static let keySubUrl = "proxyan_ios_sub_url"
     private static let keySubQuota = "proxyan_ios_sub_quota"
+    private static let keySubGroups = "proxyan_ios_sub_groups_v51"
     private static let keyLifetimeUp = "proxyan_ios_lifetime_up"
     private static let keyLifetimeDown = "proxyan_ios_lifetime_down"
     private static let logFileName = "proxyan_ios.log"
@@ -532,6 +1185,43 @@ public enum SharedStore {
             }
             ioLock.unlock()
         }
+    }
+
+    /// Loads saved subscription groups, seamlessly migrating any single `savedSubUrl` from v4.1/v5.0.
+    public static func loadSubscriptionGroups() -> [SubscriptionGroup] {
+        ioLock.lock()
+        if let data = sharedDefaults.data(forKey: keySubGroups),
+           let groups = try? JSONDecoder().decode([SubscriptionGroup].self, from: data) {
+            ioLock.unlock()
+            return groups
+        }
+        let legacyUrl = (sharedDefaults.string(forKey: keySubUrl) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let legacyQuota: SubscriptionQuota? = {
+            guard let d = sharedDefaults.data(forKey: keySubQuota) else { return nil }
+            return try? JSONDecoder().decode(SubscriptionQuota.self, from: d)
+        }()
+        ioLock.unlock()
+
+        if !legacyUrl.isEmpty {
+            let hostName = URLComponents(string: legacyUrl)?.host ?? "Gói Sub 1"
+            let migrated = [SubscriptionGroup(name: hostName, url: legacyUrl, quota: legacyQuota, nodeCount: 0)]
+            saveSubscriptionGroups(migrated)
+            return migrated
+        }
+        return []
+    }
+
+    public static func saveSubscriptionGroups(_ groups: [SubscriptionGroup]) {
+        guard let data = try? JSONEncoder().encode(groups) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keySubGroups)
+        if let first = groups.first {
+            sharedDefaults.set(first.url, forKey: keySubUrl)
+            if let q = first.quota, let qData = try? JSONEncoder().encode(q) {
+                sharedDefaults.set(qData, forKey: keySubQuota)
+            }
+        }
+        ioLock.unlock()
     }
 
     public static func loadProfiles() -> [SavedProxyProfile] {
