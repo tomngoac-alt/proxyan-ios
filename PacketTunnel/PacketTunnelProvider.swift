@@ -185,11 +185,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ipv6.excludedRoutes = excludedV6
             settings.ipv6Settings = ipv6
 
-            // For direct SOCKS5 with UDP disabled, use DoT (.tls) on public resolvers so DNS doesn't break without UDP
-            let dns = NEDNSSettings(servers: finalDns)
-            dns.matchDomains = [""]
+            // For direct SOCKS5 with UDP disabled, use DoT (NEDNSOverTLSSettings) on public resolvers so DNS doesn't break without UDP
+            let dns: NEDNSSettings
             if !cfg.protocolType.usesXrayCore && !cfg.enableUdp && Self.allServersSupportDoT(finalDns) {
-                dns.dnsProtocol = .tls
+                let dot = NEDNSOverTLSSettings(servers: finalDns)
+                dot.matchDomains = [""]
+                dns = dot
+            } else {
+                let plain = NEDNSSettings(servers: finalDns)
+                plain.matchDomains = [""]
+                dns = plain
             }
             settings.dnsSettings = dns
         }
