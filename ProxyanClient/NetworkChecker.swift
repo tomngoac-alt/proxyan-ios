@@ -206,7 +206,7 @@ enum NetworkChecker {
                 DispatchQueue.main.async { completion(.failure(URLError(.cannotDecodeContentData))) }
                 return
             }
-            let quota = parseQuotaHeader(response?.value(forHTTPHeaderField: "subscription-userinfo"))
+            let quota = parseQuotaHeader((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "subscription-userinfo"))
             let results = parseSubscriptionText(rawText)
 
             DispatchQueue.main.async {

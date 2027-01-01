@@ -509,7 +509,7 @@ final class VPNManager: ObservableObject {
             return
         }
         isPollingStats = true
-        session.sendProviderMessage(msg) { [weak self] responseData in
+        try? session.sendProviderMessage(msg) { [weak self] responseData in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isPollingStats = false

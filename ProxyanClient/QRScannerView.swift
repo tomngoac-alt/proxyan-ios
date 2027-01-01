@@ -25,7 +25,7 @@ struct QRScannerView: UIViewControllerRepresentable {
         let parent: QRScannerView
         var session: AVCaptureSession?
         private var didScan = false
-        private let sessionQueue = DispatchQueue(label: "com.proxyan.client.qr.session")
+        let sessionQueue = DispatchQueue(label: "com.proxyan.client.qr.session")
 
         init(parent: QRScannerView) {
             self.parent = parent
