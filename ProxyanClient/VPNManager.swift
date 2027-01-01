@@ -1,6 +1,9 @@
 import Combine
 import Foundation
 import NetworkExtension
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 /// High-frequency telemetry isolated from VPNManager so SwiftUI only re-renders
 /// lightweight stats/hero views (2s tick) instead of the entire screen tree on iPhone 7 Plus.
@@ -49,6 +52,8 @@ final class VPNManager: ObservableObject {
     @Published var lastDisconnectReason: String = "Không có"
     @Published var logText: String = SharedStore.readLogs(maxLines: 16)
 
+    var onExternalConfigUpdated: ((ProxyConfigModel) -> Void)?
+
     private var isForeground: Bool = true
     private var tickCounter: Int = 0
     private var isPollingStats: Bool = false
@@ -89,6 +94,8 @@ final class VPNManager: ObservableObject {
                 if self.localConnectStart == nil {
                     self.localConnectStart = Date()
                 }
+                SharedStore.syncWidgetState(isConnected: true, config: self.activeTunnelConfig)
+                Self.reloadWidgets()
                 self.startStatsPolling()
                 if oldStatus != .connected && self.autoCheckIpOnConnect {
                     self.ipRetryWork?.cancel()
@@ -111,6 +118,8 @@ final class VPNManager: ObservableObject {
                 self.prevUp = 0
                 self.prevDown = 0
                 self.stopStatsPolling()
+                SharedStore.syncWidgetState(isConnected: false)
+                Self.reloadWidgets()
 
                 if oldStatus == .connecting || oldStatus == .connected || oldStatus == .reasserting {
                     self.inspectLastDisconnectError(conn)
@@ -361,12 +370,34 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    // MARK: - Ping & Auto-Select Best Node (Applies active Spoof SNI & TLS Fragment!)
+    // MARK: - Ping & Auto-Select Best Node (Applies active Spoof SNI & TLS Fragment + Real HTTP 204 Ping for SOCKS5/HTTP!)
+
+    private static func reloadWidgets() {
+        #if canImport(WidgetKit)
+        if #available(iOS 14.0, *) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        #endif
+    }
 
     func runPing(host: String, port: Int) {
         guard !isPinging else { return }
         isPinging = true
         telemetry.activePingMs = nil
+        let curCfg = SharedStore.loadConfig()
+        if !curCfg.protocolType.usesXrayCore && curCfg.host == host && curCfg.port == port {
+            NetworkChecker.measureRealProxyPing(config: curCfg) { [weak self] ms in
+                guard let self = self else { return }
+                self.isPinging = false
+                self.telemetry.activePingMs = ms
+                if ms == nil {
+                    self.errorMessage = "Proxy \(host):\(port) không ra được Internet (HTTP 204 lỗi/timeout)"
+                } else {
+                    self.errorMessage = nil
+                }
+            }
+            return
+        }
         NetworkChecker.measureTcpPing(host: host, port: port) { [weak self] ms in
             guard let self = self else { return }
             self.isPinging = false
@@ -390,6 +421,7 @@ final class VPNManager: ObservableObject {
             if isXray {
                 let ms = XrayBridge.pingRealDelay(
                     shareLink: profile.config.rawUri,
+                    nodeSpoofSni: profile.config.nodeSpoofSni,
                     timeoutSec: 4,
                     globalConfig: globalCfg
                 )
@@ -399,19 +431,19 @@ final class VPNManager: ObservableObject {
                     self.telemetry.activePingMs = ms
                     self.profilePings[profile.id] = ms ?? -1
                     if ms == nil {
-                        self.errorMessage = "Không kết nối được \(profile.name) (timeout/hoặc chưa đúng key)."
+                        self.errorMessage = "Không kết nối được \(profile.name) (HTTP 204 timeout/sai cấu hình)."
                     } else {
                         self.errorMessage = nil
                     }
                 }
             } else {
-                NetworkChecker.measureTcpPing(host: profile.config.host, port: profile.config.port) { [weak self] ms in
+                NetworkChecker.measureRealProxyPing(config: profile.config, timeoutMs: 3500) { [weak self] ms in
                     guard let self = self else { return }
                     self.isPinging = false
                     self.telemetry.activePingMs = ms
                     self.profilePings[profile.id] = ms ?? -1
                     if ms == nil {
-                        self.errorMessage = "Không phản hồi TCP tại \(profile.config.host):\(profile.config.port) — kiểm tra Proxyan trên Android đã bật chưa."
+                        self.errorMessage = "Proxy \(profile.config.host):\(profile.config.port) không thông ra Internet (kiểm tra Proxyan Hotspot/mật khẩu)."
                     } else {
                         self.errorMessage = nil
                     }
@@ -432,25 +464,25 @@ final class VPNManager: ObservableObject {
 
         let globalCfg = SharedStore.loadConfig()
         let xrayItems = profiles.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
-        let tcpItems = profiles.filter { !($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) }
+        let directProxyItems = profiles.filter { !($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) }
 
         let group = DispatchGroup()
 
-        if !tcpItems.isEmpty {
+        if !directProxyItems.isEmpty {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let sem = DispatchSemaphore(value: 6)
-                let tcpGroup = DispatchGroup()
-                for item in tcpItems {
-                    tcpGroup.enter()
+                let proxyGroup = DispatchGroup()
+                for item in directProxyItems {
+                    proxyGroup.enter()
                     sem.wait()
-                    NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { ms in
+                    NetworkChecker.measureRealProxyPing(config: item.config, timeoutMs: 3000) { ms in
                         self?.profilePings[item.id] = ms ?? -1
                         sem.signal()
-                        tcpGroup.leave()
+                        proxyGroup.leave()
                     }
                 }
-                tcpGroup.notify(queue: .global(qos: .userInitiated)) {
+                proxyGroup.notify(queue: .global(qos: .userInitiated)) {
                     group.leave()
                 }
             }
@@ -465,8 +497,10 @@ final class VPNManager: ObservableObject {
                     let end = min(offset + batchSize, xrayItems.count)
                     let slice = Array(xrayItems[offset..<end])
                     let links = slice.map { $0.config.rawUri }
+                    let nodeSnis = slice.map { $0.config.nodeSpoofSni }
                     let results = XrayBridge.pingBatch(
                         shareLinks: links,
+                        nodeSpoofSnis: nodeSnis,
                         timeoutSec: 4,
                         globalConfig: globalCfg
                     )
@@ -487,7 +521,7 @@ final class VPNManager: ObservableObject {
             guard let self = self else { return }
             self.isPingingAll = false
             let okCount = profiles.filter { (self.profilePings[$0.id] ?? -1) > 0 }.count
-            self.infoBanner = "⚡ Ping xong: \(okCount)/\(profiles.count) máy chủ hoạt động"
+            self.infoBanner = "⚡ Real Ping HTTP 204 xong: \(okCount)/\(profiles.count) máy chủ thông mạng"
             completion?()
         }
     }
@@ -540,6 +574,12 @@ final class VPNManager: ObservableObject {
             case .success(let info):
                 self.publicIp = info
                 self.ipCheckError = nil
+                SharedStore.syncWidgetState(
+                    isConnected: self.status == .connected,
+                    publicIp: info.ip,
+                    country: info.country
+                )
+                Self.reloadWidgets()
             case .failure:
                 if autoRetriesLeft > 0 && self.status == .connected {
                     let work = DispatchWorkItem { [weak self] in
@@ -660,6 +700,22 @@ final class VPNManager: ObservableObject {
                     if self.telemetry.connectedSeconds != secs {
                         self.telemetry.connectedSeconds = secs
                     }
+                }
+                if let banner = payload.failoverBanner, !banner.isEmpty {
+                    self.infoBanner = banner
+                    self.refreshLogs()
+                    let latestCfg = SharedStore.loadConfig()
+                    self.activeTunnelConfig = latestCfg
+                    self.onExternalConfigUpdated?(latestCfg)
+                    if self.autoCheckIpOnConnect {
+                        self.checkPublicIp(autoRetriesLeft: 1)
+                    }
+                } else if let h = payload.activeHost, let p = payload.activePort,
+                          let cur = self.activeTunnelConfig,
+                          (cur.host != h || cur.port != p) {
+                    let latestCfg = SharedStore.loadConfig()
+                    self.activeTunnelConfig = latestCfg
+                    self.onExternalConfigUpdated?(latestCfg)
                 }
             }
         }

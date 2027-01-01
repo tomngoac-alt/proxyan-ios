@@ -119,6 +119,12 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var fragmentMaxSplit: String
     public var blockedDomains: String
     public var autoRefreshSubsOnLaunch: Bool
+    // v5.4: Per-node Spoof SNI, Auto-Failover Watchdog, and Android Hotspot/LAN Share parity
+    public var nodeSpoofSni: String
+    public var autoFailover: Bool
+    public var enableLanShare: Bool
+    public var lanShareSocksPort: Int
+    public var lanShareHttpPort: Int
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -146,7 +152,12 @@ public struct ProxyConfigModel: Codable, Equatable {
         fragmentInterval: String = "10-20",
         fragmentMaxSplit: String = "",
         blockedDomains: String = "",
-        autoRefreshSubsOnLaunch: Bool = true
+        autoRefreshSubsOnLaunch: Bool = true,
+        nodeSpoofSni: String = "",
+        autoFailover: Bool = false,
+        enableLanShare: Bool = false,
+        lanShareSocksPort: Int = 1080,
+        lanShareHttpPort: Int = 8080
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -174,6 +185,11 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.fragmentMaxSplit = fragmentMaxSplit
         self.blockedDomains = blockedDomains
         self.autoRefreshSubsOnLaunch = autoRefreshSubsOnLaunch
+        self.nodeSpoofSni = nodeSpoofSni
+        self.autoFailover = autoFailover
+        self.enableLanShare = enableLanShare
+        self.lanShareSocksPort = lanShareSocksPort
+        self.lanShareHttpPort = lanShareHttpPort
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -182,9 +198,10 @@ public struct ProxyConfigModel: Codable, Equatable {
         case autoSpoofSni, enableSpoofSni, spoofSni, spoofMode, verifyPeerCertByName
         case enableTlsFragment, fragmentPackets, fragmentLength, fragmentInterval, fragmentMaxSplit
         case blockedDomains, autoRefreshSubsOnLaunch
+        case nodeSpoofSni, autoFailover, enableLanShare, lanShareSocksPort, lanShareHttpPort
     }
 
-    /// Backward-compatible decoder so v4.1/v5.0/v5.1 saved profiles upgrade seamlessly to v5.2
+    /// Backward-compatible decoder so v4.1/v5.0/v5.1/v5.2/v5.3 saved profiles upgrade seamlessly to v5.4
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
@@ -214,6 +231,11 @@ public struct ProxyConfigModel: Codable, Equatable {
         fragmentMaxSplit = try c.decodeIfPresent(String.self, forKey: .fragmentMaxSplit) ?? ""
         blockedDomains = try c.decodeIfPresent(String.self, forKey: .blockedDomains) ?? ""
         autoRefreshSubsOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshSubsOnLaunch) ?? true
+        nodeSpoofSni = try c.decodeIfPresent(String.self, forKey: .nodeSpoofSni) ?? ""
+        autoFailover = try c.decodeIfPresent(Bool.self, forKey: .autoFailover) ?? false
+        enableLanShare = try c.decodeIfPresent(Bool.self, forKey: .enableLanShare) ?? false
+        lanShareSocksPort = try c.decodeIfPresent(Int.self, forKey: .lanShareSocksPort) ?? 1080
+        lanShareHttpPort = try c.decodeIfPresent(Int.self, forKey: .lanShareHttpPort) ?? 8080
     }
 
     /// Checks if routing/tunnel/DPI/SNI rules differ between two configs (used to prompt 1-tap reconnect)
@@ -225,6 +247,7 @@ public struct ProxyConfigModel: Codable, Equatable {
             autoSpoofSni != other.autoSpoofSni ||
             enableSpoofSni != other.enableSpoofSni ||
             spoofSni.trimmingCharacters(in: .whitespaces) != other.spoofSni.trimmingCharacters(in: .whitespaces) ||
+            nodeSpoofSni.trimmingCharacters(in: .whitespaces) != other.nodeSpoofSni.trimmingCharacters(in: .whitespaces) ||
             spoofMode != other.spoofMode ||
             verifyPeerCertByName.trimmingCharacters(in: .whitespaces) != other.verifyPeerCertByName.trimmingCharacters(in: .whitespaces) ||
             enableTlsFragment != other.enableTlsFragment ||
@@ -235,7 +258,8 @@ public struct ProxyConfigModel: Codable, Equatable {
             blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) != other.blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) ||
             dnsServer.trimmingCharacters(in: .whitespaces) != other.dnsServer.trimmingCharacters(in: .whitespaces) ||
             mtu != other.mtu ||
-            bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces)
+            bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces) ||
+            autoFailover != other.autoFailover
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -418,7 +442,7 @@ public struct ProxyanBackupPayload: Codable {
     public let subscriptionGroups: [SubscriptionGroup]
 
     public init(
-        version: String = "5.2",
+        version: String = "5.4",
         exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
         config: ProxyConfigModel,
         profiles: [SavedProxyProfile],
@@ -440,6 +464,10 @@ public struct TunnelStatsPayload: Codable {
     public var connectedAtEpoch: TimeInterval
     public var statsSupported: Bool
     public var tunnelRamMB: Double
+    public var activeHost: String?
+    public var activePort: Int?
+    public var activeProtoRaw: String?
+    public var failoverBanner: String?
 
     public init(
         bytesUp: UInt64 = 0,
@@ -448,7 +476,11 @@ public struct TunnelStatsPayload: Codable {
         packetsDown: UInt64 = 0,
         connectedAtEpoch: TimeInterval = 0,
         statsSupported: Bool = true,
-        tunnelRamMB: Double = 0
+        tunnelRamMB: Double = 0,
+        activeHost: String? = nil,
+        activePort: Int? = nil,
+        activeProtoRaw: String? = nil,
+        failoverBanner: String? = nil
     ) {
         self.bytesUp = bytesUp
         self.bytesDown = bytesDown
@@ -457,6 +489,469 @@ public struct TunnelStatsPayload: Codable {
         self.connectedAtEpoch = connectedAtEpoch
         self.statsSupported = statsSupported
         self.tunnelRamMB = tunnelRamMB
+        self.activeHost = activeHost
+        self.activePort = activePort
+        self.activeProtoRaw = activeProtoRaw
+        self.failoverBanner = failoverBanner
+    }
+}
+
+public struct WidgetStatusSnapshot: Codable, Equatable {
+    public var isConnected: Bool
+    public var serverName: String
+    public var protocolBadge: String
+    public var endpoint: String
+    public var routingLabel: String
+    public var publicIp: String
+    public var country: String
+    public var dpiBadge: String
+    public var updatedAtEpoch: TimeInterval
+
+    public init(
+        isConnected: Bool = false,
+        serverName: String = "Proxyan",
+        protocolBadge: String = "S5",
+        endpoint: String = "192.168.43.1:1080",
+        routingLabel: String = "🌏 Toàn cục",
+        publicIp: String = "",
+        country: String = "",
+        dpiBadge: String = "",
+        updatedAtEpoch: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        self.isConnected = isConnected
+        self.serverName = serverName
+        self.protocolBadge = protocolBadge
+        self.endpoint = endpoint
+        self.routingLabel = routingLabel
+        self.publicIp = publicIp
+        self.country = country
+        self.dpiBadge = dpiBadge
+        self.updatedAtEpoch = updatedAtEpoch
+    }
+}
+
+// MARK: - Visual Xray Node Inspector & Bi-Directional URI Builder (v5.4)
+
+public struct XrayNodeFields: Equatable {
+    public var protocolType: ProxyProtocol
+    public var remark: String
+    public var host: String
+    public var port: Int
+    public var credential: String      // UUID (VLESS/VMess), Password (Trojan/SS/HY2), PrivateKey (WG)
+    public var cipherOrFlow: String    // Flow (VLESS), Cipher (VMess/SS), PublicKey (WG)
+    public var network: String         // tcp, ws, grpc, httpupgrade, xhttp, h2
+    public var security: String        // none, tls, reality
+    public var sni: String
+    public var wsHost: String
+    public var path: String            // WS/HTTP path, gRPC serviceName, or WG address
+    public var fingerprint: String
+    public var alpn: String
+    public var realityPubKey: String
+    public var realityShortId: String
+    public var extraQuery: [(String, String)]
+    public var vmessExtra: [String: String]
+
+    public init(
+        protocolType: ProxyProtocol = .vless,
+        remark: String = "",
+        host: String = "",
+        port: Int = 443,
+        credential: String = "",
+        cipherOrFlow: String = "",
+        network: String = "tcp",
+        security: String = "tls",
+        sni: String = "",
+        wsHost: String = "",
+        path: String = "",
+        fingerprint: String = "chrome",
+        alpn: String = "",
+        realityPubKey: String = "",
+        realityShortId: String = "",
+        extraQuery: [(String, String)] = [],
+        vmessExtra: [String: String] = [:]
+    ) {
+        self.protocolType = protocolType
+        self.remark = remark
+        self.host = host
+        self.port = port
+        self.credential = credential
+        self.cipherOrFlow = cipherOrFlow
+        self.network = network
+        self.security = security
+        self.sni = sni
+        self.wsHost = wsHost
+        self.path = path
+        self.fingerprint = fingerprint
+        self.alpn = alpn
+        self.realityPubKey = realityPubKey
+        self.realityShortId = realityShortId
+        self.extraQuery = extraQuery
+        self.vmessExtra = vmessExtra
+    }
+
+    public static func == (lhs: XrayNodeFields, rhs: XrayNodeFields) -> Bool {
+        return lhs.protocolType == rhs.protocolType &&
+            lhs.remark == rhs.remark &&
+            lhs.host == rhs.host &&
+            lhs.port == rhs.port &&
+            lhs.credential == rhs.credential &&
+            lhs.cipherOrFlow == rhs.cipherOrFlow &&
+            lhs.network == rhs.network &&
+            lhs.security == rhs.security &&
+            lhs.sni == rhs.sni &&
+            lhs.wsHost == rhs.wsHost &&
+            lhs.path == rhs.path &&
+            lhs.fingerprint == rhs.fingerprint &&
+            lhs.alpn == rhs.alpn &&
+            lhs.realityPubKey == rhs.realityPubKey &&
+            lhs.realityShortId == rhs.realityShortId
+    }
+}
+
+public enum XrayNodeInspector {
+    public static func parse(uri raw: String, fallbackProto: ProxyProtocol = .vless) -> XrayNodeFields? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return defaultFields(for: fallbackProto)
+        }
+        let lower = trimmed.lowercased()
+
+        if lower.hasPrefix("vmess://") {
+            let b64 = String(trimmed.dropFirst("vmess://".count))
+            if let data = NetworkDiagnostics.decodeBase64Flexible(b64),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                func strVal(_ k: String) -> String {
+                    if let s = obj[k] as? String { return s }
+                    if let n = obj[k] as? Int { return String(n) }
+                    if let d = obj[k] as? Double { return String(Int(d)) }
+                    return ""
+                }
+                let host = strVal("add").trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+                let port = Int(strVal("port").trimmingCharacters(in: .whitespaces)) ?? 443
+                let tlsRaw = strVal("tls").lowercased()
+                let netRaw = strVal("net").lowercased()
+                var extras: [String: String] = [:]
+                let known: Set<String> = ["v", "ps", "add", "port", "id", "scy", "net", "host", "path", "tls", "sni", "alpn", "fp"]
+                for (k, _) in obj where !known.contains(k) {
+                    let v = strVal(k)
+                    if !v.isEmpty { extras[k] = v }
+                }
+                return XrayNodeFields(
+                    protocolType: .vmess,
+                    remark: strVal("ps"),
+                    host: host,
+                    port: (1...65535).contains(port) ? port : 443,
+                    credential: strVal("id"),
+                    cipherOrFlow: strVal("scy").isEmpty ? "auto" : strVal("scy"),
+                    network: netRaw.isEmpty ? "tcp" : netRaw,
+                    security: (tlsRaw == "tls") ? "tls" : "none",
+                    sni: strVal("sni"),
+                    wsHost: strVal("host"),
+                    path: strVal("path"),
+                    fingerprint: strVal("fp"),
+                    alpn: strVal("alpn"),
+                    vmessExtra: extras
+                )
+            }
+        }
+
+        if lower.hasPrefix("ss://") {
+            let body = String(trimmed.dropFirst("ss://".count))
+            let hashParts = body.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let mainPart = String(hashParts[0])
+            let remark = hashParts.count > 1 ? (String(hashParts[1]).removingPercentEncoding ?? String(hashParts[1])) : ""
+
+            let normalizedUri: String
+            if mainPart.contains("@") {
+                normalizedUri = "ss://\(mainPart)"
+            } else if let d = NetworkDiagnostics.decodeBase64Flexible(mainPart),
+                      let s = String(data: d, encoding: .utf8) {
+                normalizedUri = "ss://\(s)"
+            } else {
+                return nil
+            }
+            guard let comp = URLComponents(string: normalizedUri),
+                  let host = comp.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")),
+                  !host.isEmpty else {
+                return nil
+            }
+            let port = comp.port ?? 8388
+            var method = "aes-256-gcm"
+            var password = ""
+            if let u = comp.user, let p = comp.password {
+                method = u.removingPercentEncoding ?? u
+                password = p.removingPercentEncoding ?? p
+            } else if let u = comp.user {
+                let rawUser = u.removingPercentEncoding ?? u
+                if let d = NetworkDiagnostics.decodeBase64Flexible(rawUser),
+                   let decoded = String(data: d, encoding: .utf8),
+                   let colon = decoded.firstIndex(of: ":") {
+                    method = String(decoded[..<colon])
+                    password = String(decoded[decoded.index(after: colon)...])
+                } else if let colon = rawUser.firstIndex(of: ":") {
+                    method = String(rawUser[..<colon])
+                    password = String(rawUser[rawUser.index(after: colon)...])
+                }
+            }
+            let extras = (comp.queryItems ?? []).compactMap { item -> (String, String)? in
+                guard let v = item.value else { return nil }
+                return (item.name, v)
+            }
+            return XrayNodeFields(
+                protocolType: .shadowsocks,
+                remark: remark,
+                host: host,
+                port: port,
+                credential: password,
+                cipherOrFlow: method,
+                network: "tcp",
+                security: "none",
+                extraQuery: extras
+            )
+        }
+
+        guard let comp = URLComponents(string: trimmed),
+              let rawHost = comp.host else {
+            return nil
+        }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+        guard !host.isEmpty else { return nil }
+        let proto: ProxyProtocol = {
+            if lower.hasPrefix("vless://") { return .vless }
+            if lower.hasPrefix("trojan://") { return .trojan }
+            if lower.hasPrefix("hysteria2://") || lower.hasPrefix("hy2://") { return .hysteria2 }
+            if lower.hasPrefix("wireguard://") || lower.hasPrefix("wg://") { return .wireguard }
+            return fallbackProto
+        }()
+        let defaultPort = (proto == .wireguard) ? 2408 : 443
+        let port = comp.port ?? defaultPort
+        let userCred = comp.user?.removingPercentEncoding ?? comp.user ?? ""
+        let remark = comp.fragment?.removingPercentEncoding ?? comp.fragment ?? ""
+
+        let qItems = comp.queryItems ?? []
+        func qVal(_ names: [String]) -> String {
+            for n in names {
+                if let found = qItems.first(where: { $0.name.lowercased() == n.lowercased() })?.value {
+                    return found
+                }
+            }
+            return ""
+        }
+
+        if proto == .wireguard {
+            let handled: Set<String> = ["publickey", "address"]
+            let extras = qItems.compactMap { item -> (String, String)? in
+                guard let v = item.value, !handled.contains(item.name.lowercased()) else { return nil }
+                return (item.name, v)
+            }
+            return XrayNodeFields(
+                protocolType: .wireguard,
+                remark: remark,
+                host: host,
+                port: port,
+                credential: userCred,
+                cipherOrFlow: qVal(["publickey"]),
+                network: "udp",
+                security: "none",
+                path: qVal(["address"]),
+                extraQuery: extras
+            )
+        }
+
+        if proto == .hysteria2 {
+            let handled: Set<String> = ["sni", "peer", "alpn"]
+            let extras = qItems.compactMap { item -> (String, String)? in
+                guard let v = item.value, !handled.contains(item.name.lowercased()) else { return nil }
+                return (item.name, v)
+            }
+            return XrayNodeFields(
+                protocolType: .hysteria2,
+                remark: remark,
+                host: host,
+                port: port,
+                credential: userCred,
+                cipherOrFlow: qVal(["obfs"]),
+                network: "udp",
+                security: "tls",
+                sni: qVal(["sni", "peer"]),
+                alpn: qVal(["alpn"]),
+                extraQuery: extras
+            )
+        }
+
+        let net = qVal(["type"]).lowercased()
+        let pbk = qVal(["pbk"])
+        let secRaw = qVal(["security"]).lowercased()
+        let effectiveSec: String = {
+            if !secRaw.isEmpty { return secRaw }
+            if !pbk.isEmpty { return "reality" }
+            return (proto == .trojan) ? "tls" : "none"
+        }()
+        let pathOrService = (net == "grpc") ? qVal(["servicename", "path"]) : qVal(["path", "servicename"])
+
+        let handled: Set<String> = [
+            "type", "security", "sni", "peer", "host", "path", "servicename",
+            "fp", "alpn", "flow", "pbk", "sid", "encryption"
+        ]
+        let extras = qItems.compactMap { item -> (String, String)? in
+            guard let v = item.value, !handled.contains(item.name.lowercased()) else { return nil }
+            return (item.name, v)
+        }
+
+        return XrayNodeFields(
+            protocolType: proto,
+            remark: remark,
+            host: host,
+            port: port,
+            credential: userCred,
+            cipherOrFlow: qVal(["flow"]),
+            network: net.isEmpty ? "tcp" : net,
+            security: effectiveSec,
+            sni: qVal(["sni", "peer"]),
+            wsHost: qVal(["host"]),
+            path: pathOrService,
+            fingerprint: qVal(["fp"]),
+            alpn: qVal(["alpn"]),
+            realityPubKey: pbk,
+            realityShortId: qVal(["sid"]),
+            extraQuery: extras
+        )
+    }
+
+    public static func defaultFields(for proto: ProxyProtocol) -> XrayNodeFields {
+        switch proto {
+        case .vmess:
+            return XrayNodeFields(protocolType: .vmess, port: 443, cipherOrFlow: "auto", network: "ws", security: "tls")
+        case .trojan:
+            return XrayNodeFields(protocolType: .trojan, port: 443, network: "tcp", security: "tls")
+        case .shadowsocks:
+            return XrayNodeFields(protocolType: .shadowsocks, port: 8388, cipherOrFlow: "aes-256-gcm", network: "tcp", security: "none")
+        case .hysteria2:
+            return XrayNodeFields(protocolType: .hysteria2, port: 443, network: "udp", security: "tls")
+        case .wireguard:
+            return XrayNodeFields(protocolType: .wireguard, port: 2408, network: "udp", security: "none", path: "172.16.0.2/32")
+        default:
+            return XrayNodeFields(protocolType: .vless, port: 443, network: "ws", security: "tls")
+        }
+    }
+
+    public static func buildUri(from f: XrayNodeFields, customRemark: String? = nil) -> String? {
+        let cleanHost = f.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !cleanHost.isEmpty, (1...65535).contains(f.port) else { return nil }
+        let urlHost = cleanHost.contains(":") ? "[\(cleanHost)]" : cleanHost
+        let cred = f.credential.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remark = (customRemark?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? customRemark!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : f.remark.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fragSuffix: String = {
+            guard !remark.isEmpty else { return "" }
+            let enc = remark.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? remark
+            return "#\(enc)"
+        }()
+
+        func encodeQuery(_ items: [(String, String)]) -> String {
+            let valid = items.filter { !$0.1.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            guard !valid.isEmpty else { return "" }
+            var comp = URLComponents()
+            comp.queryItems = valid.map { URLQueryItem(name: $0.0, value: $0.1.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return comp.percentEncodedQuery.map { "?\($0)" } ?? ""
+        }
+
+        switch f.protocolType {
+        case .vmess:
+            guard !cred.isEmpty else { return nil }
+            var obj: [String: Any] = [
+                "v": "2",
+                "ps": remark.isEmpty ? "VMess \(cleanHost):\(f.port)" : remark,
+                "add": cleanHost,
+                "port": String(f.port),
+                "id": cred,
+                "aid": f.vmessExtra["aid"] ?? "0",
+                "scy": f.cipherOrFlow.trimmingCharacters(in: .whitespaces).isEmpty ? "auto" : f.cipherOrFlow.trimmingCharacters(in: .whitespaces),
+                "net": f.network.isEmpty ? "tcp" : f.network,
+                "type": f.vmessExtra["type"] ?? "none",
+                "host": f.wsHost.trimmingCharacters(in: .whitespaces),
+                "path": f.path.trimmingCharacters(in: .whitespaces),
+                "tls": (f.security == "tls") ? "tls" : "",
+                "sni": f.sni.trimmingCharacters(in: .whitespaces),
+                "alpn": f.alpn.trimmingCharacters(in: .whitespaces),
+                "fp": f.fingerprint.trimmingCharacters(in: .whitespaces)
+            ]
+            for (k, v) in f.vmessExtra where obj[k] == nil {
+                obj[k] = v
+            }
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+            return "vmess://\(jsonData.base64EncodedString())"
+
+        case .shadowsocks:
+            let method = f.cipherOrFlow.trimmingCharacters(in: .whitespaces).isEmpty ? "aes-256-gcm" : f.cipherOrFlow.trimmingCharacters(in: .whitespaces)
+            guard !cred.isEmpty, let credData = "\(method):\(cred)".data(using: .utf8) else { return nil }
+            let b64 = credData.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            let q = encodeQuery(f.extraQuery)
+            return "ss://\(b64)@\(urlHost):\(f.port)\(q)\(fragSuffix)"
+
+        case .hysteria2:
+            guard !cred.isEmpty else { return nil }
+            let encCred = cred.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? cred
+            var qList: [(String, String)] = []
+            if !f.sni.isEmpty { qList.append(("sni", f.sni)) }
+            if !f.alpn.isEmpty { qList.append(("alpn", f.alpn)) }
+            for item in f.extraQuery { qList.append(item) }
+            return "hysteria2://\(encCred)@\(urlHost):\(f.port)\(encodeQuery(qList))\(fragSuffix)"
+
+        case .wireguard:
+            guard !cred.isEmpty else { return nil }
+            let encCred = cred.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? cred
+            var qList: [(String, String)] = []
+            if !f.cipherOrFlow.isEmpty { qList.append(("publickey", f.cipherOrFlow)) }
+            if !f.path.isEmpty { qList.append(("address", f.path)) }
+            for item in f.extraQuery { qList.append(item) }
+            return "wireguard://\(encCred)@\(urlHost):\(f.port)\(encodeQuery(qList))\(fragSuffix)"
+
+        case .vless, .trojan:
+            guard !cred.isEmpty else { return nil }
+            let scheme = (f.protocolType == .trojan) ? "trojan" : "vless"
+            let encCred = cred.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? cred
+            let net = f.network.isEmpty ? "tcp" : f.network.lowercased()
+            let sec = f.security.isEmpty ? ((f.protocolType == .trojan) ? "tls" : "none") : f.security.lowercased()
+            var qList: [(String, String)] = []
+            if f.protocolType == .vless {
+                qList.append(("encryption", "none"))
+            }
+            qList.append(("security", sec))
+            qList.append(("type", net))
+            if (sec == "tls" || sec == "reality") && !f.sni.isEmpty {
+                qList.append(("sni", f.sni))
+            }
+            if !f.fingerprint.isEmpty && (sec == "tls" || sec == "reality") {
+                qList.append(("fp", f.fingerprint))
+            }
+            if f.protocolType == .vless && !f.cipherOrFlow.isEmpty {
+                qList.append(("flow", f.cipherOrFlow))
+            }
+            if sec == "reality" {
+                if !f.realityPubKey.isEmpty { qList.append(("pbk", f.realityPubKey)) }
+                if !f.realityShortId.isEmpty { qList.append(("sid", f.realityShortId)) }
+            }
+            if !f.alpn.isEmpty { qList.append(("alpn", f.alpn)) }
+            if !f.wsHost.isEmpty { qList.append(("host", f.wsHost)) }
+            if !f.path.isEmpty {
+                if net == "grpc" {
+                    qList.append(("serviceName", f.path))
+                } else {
+                    qList.append(("path", f.path))
+                }
+            }
+            for item in f.extraQuery { qList.append(item) }
+            return "\(scheme)://\(encCred)@\(urlHost):\(f.port)\(encodeQuery(qList))\(fragSuffix)"
+
+        default:
+            return nil
+        }
     }
 }
 
@@ -1279,6 +1774,206 @@ public enum NetworkDiagnostics {
         }
         return Data(base64Encoded: s, options: .ignoreUnknownCharacters)
     }
+
+    /// Real end-to-end HTTP 204 latency test (ms) through a SOCKS5 (RFC 1928/1929) or HTTP proxy using zero-bloat POSIX sockets.
+    public static func probeHttp204ViaProxy(
+        proxyHost: String,
+        proxyPort: Int,
+        isHttpProxy: Bool,
+        username: String = "",
+        password: String = "",
+        timeoutMs: Int = 3500
+    ) -> Int? {
+        let cleanHost = proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !cleanHost.isEmpty, (1...65535).contains(proxyPort) else { return nil }
+
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        hints.ai_protocol = IPPROTO_TCP
+        var res: UnsafeMutablePointer<addrinfo>?
+        let portStr = String(proxyPort)
+        let gai = cleanHost.withCString { hPtr in
+            portStr.withCString { pPtr in
+                getaddrinfo(hPtr, pPtr, &hints, &res)
+            }
+        }
+        guard gai == 0, let firstAddr = res else { return nil }
+        defer { freeaddrinfo(res) }
+
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let deadlineNs = startNs + UInt64(max(500, timeoutMs)) * 1_000_000
+
+        func remainingMs() -> Int32 {
+            let now = DispatchTime.now().uptimeNanoseconds
+            if now >= deadlineNs { return 0 }
+            return Int32(min(UInt64(Int32.max), (deadlineNs - now) / 1_000_000))
+        }
+
+        var connectedFd: Int32 = -1
+        var cur: UnsafeMutablePointer<addrinfo>? = firstAddr
+        while let ai = cur {
+            defer { cur = ai.pointee.ai_next }
+            let rem = remainingMs()
+            if rem <= 0 { break }
+
+            let fd = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
+            if fd < 0 { continue }
+
+            var one: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            let flags = fcntl(fd, F_GETFL, 0)
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+            let rc = connect(fd, ai.pointee.ai_addr, ai.pointee.ai_addrlen)
+            if rc == 0 {
+                _ = fcntl(fd, F_SETFL, flags)
+                connectedFd = fd
+                break
+            }
+            if errno == EINPROGRESS {
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let pr = poll(&pfd, 1, min(rem, 2200))
+                if pr > 0 && (pfd.revents & Int16(POLLOUT)) != 0 {
+                    var soErr: Int32 = 0
+                    var len = socklen_t(MemoryLayout<Int32>.size)
+                    if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0 {
+                        _ = fcntl(fd, F_SETFL, flags)
+                        connectedFd = fd
+                        break
+                    }
+                }
+            }
+            close(fd)
+        }
+
+        guard connectedFd >= 0 else { return nil }
+        defer { close(connectedFd) }
+
+        func applySocketTimeout(_ ms: Int32) {
+            let clamped = max(250, ms)
+            var tv = timeval(tv_sec: Int(clamped / 1000), tv_usec: Int32((clamped % 1000) * 1000))
+            setsockopt(connectedFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(connectedFd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        }
+
+        func writeAll(_ bytes: [UInt8]) -> Bool {
+            applySocketTimeout(remainingMs())
+            var sent = 0
+            while sent < bytes.count {
+                if remainingMs() <= 0 { return false }
+                let n = bytes.withUnsafeBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return send(connectedFd, base.advanced(by: sent), bytes.count - sent, 0)
+                }
+                if n <= 0 { return false }
+                sent += n
+            }
+            return true
+        }
+
+        func readExact(_ count: Int) -> [UInt8]? {
+            applySocketTimeout(remainingMs())
+            var out = [UInt8](repeating: 0, count: count)
+            var got = 0
+            while got < count {
+                if remainingMs() <= 0 { return nil }
+                let n = out.withUnsafeMutableBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return recv(connectedFd, base.advanced(by: got), count - got, 0)
+                }
+                if n <= 0 { return nil }
+                got += n
+            }
+            return out
+        }
+
+        func readFirstHttpStatus() -> Int? {
+            applySocketTimeout(remainingMs())
+            var buf = [UInt8](repeating: 0, count: 256)
+            var total = 0
+            while total < 64 {
+                if remainingMs() <= 0 { return nil }
+                let n = buf.withUnsafeMutableBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return recv(connectedFd, base.advanced(by: total), 256 - total, 0)
+                }
+                if n <= 0 { break }
+                total += n
+                if let str = String(bytes: buf[0..<total], encoding: .isoLatin1),
+                   str.contains("\r\n") || total >= 16 {
+                    let firstLine = str.components(separatedBy: "\r\n").first ?? str
+                    let parts = firstLine.split(separator: " ")
+                    if parts.count >= 2, parts[0].uppercased().hasPrefix("HTTP/"), let code = Int(parts[1]) {
+                        return code
+                    }
+                    break
+                }
+            }
+            return nil
+        }
+
+        let targetHost = "cp.cloudflare.com"
+        if isHttpProxy {
+            var authHeader = ""
+            if !username.isEmpty || !password.isEmpty {
+                if let d = "\(username):\(password)".data(using: .utf8) {
+                    authHeader = "Proxy-Authorization: Basic \(d.base64EncodedString())\r\n"
+                }
+            }
+            let req = "GET http://\(targetHost)/generate_204 HTTP/1.1\r\nHost: \(targetHost)\r\nUser-Agent: Proxyan/5.4\r\n\(authHeader)Connection: close\r\n\r\n"
+            guard writeAll(Array(req.utf8)), let code = readFirstHttpStatus(), (200...399).contains(code) else {
+                return nil
+            }
+        } else {
+            let hasAuth = !username.isEmpty || !password.isEmpty
+            let greeting: [UInt8] = hasAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]
+            guard writeAll(greeting), let methodResp = readExact(2), methodResp[0] == 0x05 else {
+                return nil
+            }
+            if methodResp[1] == 0x02 {
+                let uBytes = Array(username.utf8)
+                let pBytes = Array(password.utf8)
+                guard uBytes.count <= 255, pBytes.count <= 255 else { return nil }
+                var authPkt: [UInt8] = [0x01, UInt8(uBytes.count)]
+                authPkt.append(contentsOf: uBytes)
+                authPkt.append(UInt8(pBytes.count))
+                authPkt.append(contentsOf: pBytes)
+                guard writeAll(authPkt), let authResp = readExact(2), authResp[1] == 0x00 else {
+                    return nil
+                }
+            } else if methodResp[1] != 0x00 {
+                return nil
+            }
+
+            let hostBytes = Array(targetHost.utf8)
+            var connReq: [UInt8] = [0x05, 0x01, 0x00, 0x03, UInt8(hostBytes.count)]
+            connReq.append(contentsOf: hostBytes)
+            connReq.append(contentsOf: [0x00, 0x50]) // port 80
+            guard writeAll(connReq), let repHead = readExact(4), repHead[0] == 0x05, repHead[1] == 0x00 else {
+                return nil
+            }
+            switch repHead[3] {
+            case 0x01:
+                guard readExact(6) != nil else { return nil }
+            case 0x04:
+                guard readExact(18) != nil else { return nil }
+            case 0x03:
+                guard let lenByte = readExact(1), readExact(Int(lenByte[0]) + 2) != nil else { return nil }
+            default:
+                return nil
+            }
+
+            let httpReq = "GET /generate_204 HTTP/1.1\r\nHost: \(targetHost)\r\nUser-Agent: Proxyan/5.4\r\nConnection: close\r\n\r\n"
+            guard writeAll(Array(httpReq.utf8)), let code = readFirstHttpStatus(), (200...399).contains(code) else {
+                return nil
+            }
+        }
+
+        let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000)
+        return max(1, elapsedMs)
+    }
 }
 
 public enum SharedStore {
@@ -1292,6 +1987,7 @@ public enum SharedStore {
     private static let keySubGroups = "proxyan_ios_sub_groups_v51"
     private static let keyLifetimeUp = "proxyan_ios_lifetime_up"
     private static let keyLifetimeDown = "proxyan_ios_lifetime_down"
+    private static let keyWidgetSnapshot = "proxyan_ios_widget_snapshot_v54"
     private static let logFileName = "proxyan_ios.log"
 
     private static let sharedDefaults: UserDefaults = {
@@ -1538,5 +2234,74 @@ public enum SharedStore {
         }
         guard kr == KERN_SUCCESS else { return 0 }
         return Double(info.phys_footprint) / (1024.0 * 1024.0)
+    }
+
+    public static func loadWidgetSnapshot() -> WidgetStatusSnapshot {
+        ioLock.lock()
+        let raw = sharedDefaults.data(forKey: keyWidgetSnapshot)
+        ioLock.unlock()
+        if let data = raw,
+           let snap = try? JSONDecoder().decode(WidgetStatusSnapshot.self, from: data) {
+            return snap
+        }
+        let cfg = loadConfig()
+        let profs = loadProfiles()
+        let match = profs.first(where: {
+            $0.config.protocolType == cfg.protocolType &&
+            (($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) ? ($0.config.rawUri == cfg.rawUri) : ($0.config.host == cfg.host && $0.config.port == cfg.port))
+        })
+        return WidgetStatusSnapshot(
+            isConnected: false,
+            serverName: match?.displayFlagAndName ?? "🌐 \(cfg.protocolType.badge) \(cfg.host)",
+            protocolBadge: cfg.protocolType.badge,
+            endpoint: "\(cfg.host):\(cfg.port)",
+            routingLabel: cfg.routingMode.shortLabel
+        )
+    }
+
+    public static func saveWidgetSnapshot(_ snapshot: WidgetStatusSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyWidgetSnapshot)
+        ioLock.unlock()
+    }
+
+    public static func syncWidgetState(
+        isConnected: Bool? = nil,
+        config: ProxyConfigModel? = nil,
+        publicIp: String? = nil,
+        country: String? = nil
+    ) {
+        let prev = loadWidgetSnapshot()
+        let cfg = config ?? loadConfig()
+        let profs = loadProfiles()
+        let match = profs.first(where: {
+            $0.config.protocolType == cfg.protocolType &&
+            (($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) ? ($0.config.rawUri == cfg.rawUri) : ($0.config.host == cfg.host && $0.config.port == cfg.port))
+        })
+        var dpiParts: [String] = []
+        let cleanNodeSni = cfg.nodeSpoofSni.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanNodeSni.isEmpty {
+            dpiParts.append("SNI:\(cleanNodeSni)")
+        } else if cfg.enableSpoofSni && !cfg.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+            dpiParts.append("SNI:\(cfg.spoofSni.trimmingCharacters(in: .whitespaces))")
+        } else if cfg.autoSpoofSni {
+            dpiParts.append("AutoSpoof")
+        }
+        if cfg.enableTlsFragment {
+            dpiParts.append("Frag")
+        }
+        let next = WidgetStatusSnapshot(
+            isConnected: isConnected ?? prev.isConnected,
+            serverName: match?.displayFlagAndName ?? "🌐 \(cfg.protocolType.badge) \(cfg.host)",
+            protocolBadge: cfg.protocolType.badge,
+            endpoint: "\(cfg.host):\(cfg.port)",
+            routingLabel: cfg.routingMode.shortLabel,
+            publicIp: publicIp ?? prev.publicIp,
+            country: country ?? prev.country,
+            dpiBadge: dpiParts.joined(separator: "•"),
+            updatedAtEpoch: Date().timeIntervalSince1970
+        )
+        saveWidgetSnapshot(next)
     }
 }

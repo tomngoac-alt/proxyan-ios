@@ -99,6 +99,61 @@ fun MainActivity.buildSettingsTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
     })
+    appCard.addView(settingsToggleBlock(
+        ctx,
+        "Tự đổi sang máy chủ dự phòng khi server chết (Auto-Failover)",
+        "Tự kiểm tra ngầm mỗi 25s, đứt 3 lần liên tiếp sẽ tự nhảy sang node sống nhanh nhất (ưu tiên node đã Ghim ★).",
+        config.autoFailover
+    ) { v ->
+        config.autoFailover = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+    })
+    appCard.addView(settingsToggleBlock(
+        ctx,
+        "📡 Phát VPN qua Hotspot / LAN (SOCKS5 :${config.lanShareSocksPort} & HTTP :${config.lanShareHttpPort})",
+        "Cho iPhone / Laptop nối Hotspot dùng chung đường truyền VPN của máy này.",
+        config.enableLanShare
+    ) { v ->
+        config.enableLanShare = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true) else rebuildCurrentTab()
+    })
+
+    appCard.addView(Ui.divider(ctx))
+
+    val battStatusTv = Ui.text(ctx, "", 11.5f, AppColors.EMERALD, bold = true).apply {
+        setPadding(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 6))
+    }
+    appCard.addView(battStatusTv)
+    val sysBtnRow = Ui.hRow(ctx)
+    val battBtn = Ui.actionButton(ctx, "🔋 Tắt tối ưu Pin", AppColors.AMBER, heightDp = 36, textSizeSp = 11.5f) {
+        requestIgnoreBatteryOptimizations()
+    }
+    Ui.addRowItem(sysBtnRow, battBtn, 1f)
+    Ui.addRowItem(sysBtnRow, Ui.actionButton(ctx, "📲 Thêm ô Bật nhanh", AppColors.BLUE, heightDp = 36, textSizeSp = 11.5f) {
+        requestAddQuickSettingsTile()
+    }, 1f, 8)
+    appCard.addView(sysBtnRow)
+
+    fun updateSysBatteryUi() {
+        val ignored = NetworkDiagnostics.isIgnoringBatteryOptimizations(ctx)
+        if (ignored) {
+            battStatusTv.text = "✓ Đã miễn tối ưu hóa Pin — VPN chạy nền ban đêm ổn định, không bị Xiaomi/Oppo/Samsung tắt ngầm."
+            battStatusTv.setTextColor(AppColors.EMERALD)
+            battBtn.text = "✓ Đã tắt tối ưu Pin"
+            battBtn.background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 9)
+        } else {
+            battStatusTv.text = "⚠ Chưa tắt tối ưu hóa Pin — hãy bấm nút bên dưới để hệ thống không giết VPN khi tắt màn hình."
+            battStatusTv.setTextColor(AppColors.AMBER)
+            battBtn.text = "🔋 Tắt tối ưu Pin (1 chạm)"
+            battBtn.background = Ui.roundedBg(ctx, AppColors.AMBER, 9)
+        }
+    }
+    updateSysBatteryUi()
+    liveUpdaters.add { updateSysBatteryUi() }
     root.addView(appCard)
 
     // ==================== MAGIC V2RAY QUICK CARD ====================
@@ -504,6 +559,9 @@ fun MainActivity.buildSettingsTab(): View {
     })
     diagCard.addView(Ui.text(ctx, "Gateway Hotspot: ${wifi?.suggestedGatewayIp ?: "--"}", 11f, AppColors.CYAN, mono = true).apply {
         setPadding(0, Ui.dp(ctx, 2), 0, 0)
+    })
+    diagCard.addView(Ui.text(ctx, "Tự hồi phục đổi mạng (Wi-Fi/4G) & DNS Bootstrap: Đang bật", 11f, AppColors.EMERALD).apply {
+        setPadding(0, Ui.dp(ctx, 4), 0, 0)
     })
     diagCard.addView(Ui.text(ctx, "Ngắt gần nhất: ${VpnManager.lastDisconnectReason}", 11f, AppColors.TEXT_SUB).apply {
         setPadding(0, Ui.dp(ctx, 4), 0, 0)

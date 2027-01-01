@@ -327,7 +327,81 @@ fun MainActivity.buildRoutingTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
     })
+    tunCard.addView(toggleRowBlock(
+        ctx,
+        "Tự đổi sang máy chủ dự phòng khi mất mạng (Auto-Failover)",
+        "Tự kiểm tra ngầm mỗi 25s, nếu đứt 3 lần liên tiếp sẽ tự chọn máy chủ sống nhanh nhất (ưu tiên node đã Ghim ★).",
+        config.autoFailover
+    ) { v ->
+        config.autoFailover = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
     root.addView(tunCard)
+
+    // ==================== 4B. HOTSPOT / LAN PROXY SHARE (2-IN-1 v5.4) ====================
+    val shareCard = Ui.card(ctx, 14)
+    shareCard.addView(Ui.sectionTitle(ctx, "📡 TRẠM PHÁT VPN QUA HOTSPOT / WI-FI LAN (2 TRONG 1)", AppColors.EMERALD))
+    shareCard.addView(toggleRowBlock(
+        ctx,
+        "Mở cổng SOCKS5 & HTTP trên LAN / Hotspot (0.0.0.0)",
+        "Cho phép iPhone, Laptop hoặc máy khác kết nối Hotspot của máy này sử dụng luôn đường truyền VPN + Spoof SNI + Fragment.",
+        config.enableLanShare
+    ) { v ->
+        config.enableLanShare = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    })
+    if (config.enableLanShare) {
+        val portRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        val sCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        sCol.addView(Ui.text(ctx, "Cổng SOCKS5 (1024-65535):", 11f, AppColors.TEXT_SUB, bold = true))
+        sCol.addView(Ui.editText(ctx, config.lanShareSocksPort.toString(), "1080", InputType.TYPE_CLASS_NUMBER) { v ->
+            v.trim().toIntOrNull()?.let { p ->
+                if (p in 1024..65535) {
+                    config.lanShareSocksPort = p
+                    SharedStore.saveConfig(config)
+                    saveConfigAndRefresh()
+                }
+            }
+        }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 4) })
+        Ui.addRowItem(portRow, sCol, 1f)
+
+        val hCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        hCol.addView(Ui.text(ctx, "Cổng HTTP (1024-65535):", 11f, AppColors.TEXT_SUB, bold = true))
+        hCol.addView(Ui.editText(ctx, config.lanShareHttpPort.toString(), "8080", InputType.TYPE_CLASS_NUMBER) { v ->
+            v.trim().toIntOrNull()?.let { p ->
+                if (p in 1024..65535) {
+                    config.lanShareHttpPort = p
+                    SharedStore.saveConfig(config)
+                    saveConfigAndRefresh()
+                }
+            }
+        }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 4) })
+        Ui.addRowItem(portRow, hCol, 1f, 10)
+        shareCard.addView(portRow)
+
+        val ips = NetworkDiagnostics.detectShareableLanIps(ctx)
+        val mainIp = ips.firstOrNull()?.second ?: "192.168.43.1"
+        val summary = if (ips.isEmpty()) {
+            "Chưa bật Hotspot/Wi-Fi — mặc định Hotspot Android thường là 192.168.43.1"
+        } else {
+            ips.joinToString("\n") { (lbl, ip) -> "• $lbl: socks5://$ip:${config.lanShareSocksPort} | http://$ip:${config.lanShareHttpPort}" }
+        }
+        shareCard.addView(Ui.text(ctx, summary, 11f, AppColors.CYAN, mono = true).apply {
+            setPadding(0, Ui.dp(ctx, 8), 0, 0)
+        })
+        val qrRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        Ui.addRowItem(qrRow, Ui.actionButton(ctx, "📷 Hiện QR SOCKS5 cho iPhone", AppColors.EMERALD, heightDp = 36, textSizeSp = 11.5f) {
+            showHotspotShareQrDialog(mainIp, isHttp = false)
+        }, 1f)
+        Ui.addRowItem(qrRow, Ui.actionButton(ctx, "📷 Hiện QR HTTP", AppColors.BLUE, heightDp = 36, textSizeSp = 11.5f) {
+            showHotspotShareQrDialog(mainIp, isHttp = true)
+        }, 0.85f, 8)
+        shareCard.addView(qrRow)
+    }
+    root.addView(shareCard)
 
     // ==================== 5. CUSTOM BLOCKED DOMAINS ====================
     val blockCard = Ui.card(ctx, 14)

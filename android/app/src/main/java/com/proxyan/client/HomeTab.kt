@@ -60,6 +60,10 @@ fun MainActivity.buildHomeTab(): View {
         setPadding(0, Ui.dp(ctx, 8), 0, 0)
     }
     hero.addView(timerTv)
+    val speedTv = UiX.centerText(ctx, "", 12f, AppColors.CYAN, bold = true, mono = true).apply {
+        setPadding(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 2))
+    }
+    hero.addView(speedTv)
     val statsTv = UiX.centerText(ctx, "", 11f, AppColors.TEXT_SUB, mono = true)
     hero.addView(statsTv)
 
@@ -68,9 +72,12 @@ fun MainActivity.buildHomeTab(): View {
         if (st == VpnStatus.CONNECTED && VpnManager.connectedAtMs > 0) {
             val secs = ((System.currentTimeMillis() - VpnManager.connectedAtMs) / 1000L).toInt()
             timerTv.text = SharedStore.formatDuration(secs)
+            speedTv.visibility = View.VISIBLE
+            speedTv.text = "↑ ${SharedStore.formatBytes(VpnManager.speedUp)}/s   ↓ ${SharedStore.formatBytes(VpnManager.speedDown)}/s"
             statsTv.text = "Phiên: ↑ ${SharedStore.formatBytes(VpnManager.sessionUp)}  ↓ ${SharedStore.formatBytes(VpnManager.sessionDown)}  •  Tổng: ${SharedStore.formatBytes(SharedStore.lifetimeUp + SharedStore.lifetimeDown)}"
         } else {
             timerTv.text = if (st == VpnStatus.CONNECTING) "Đang nối..." else "--:--:--"
+            speedTv.visibility = View.GONE
             statsTv.text = "Tổng dung lượng: ${SharedStore.formatBytes(SharedStore.lifetimeUp + SharedStore.lifetimeDown)}"
         }
     }
@@ -105,15 +112,23 @@ fun MainActivity.buildHomeTab(): View {
     hero.addView(srvRow)
 
     val dpiTags = mutableListOf<String>()
-    if (config.enableSpoofSni && config.spoofSni.trim().isNotEmpty()) {
+    if (config.nodeSpoofSni.trim().isNotEmpty() && config.protocolType.usesXrayCore) {
+        dpiTags.add("NodeSNI:${XrayBridge.cleanDomainInput(config.nodeSpoofSni)}")
+    } else if (config.enableSpoofSni && config.spoofSni.trim().isNotEmpty() && config.protocolType.usesXrayCore) {
         dpiTags.add("SNI:${XrayBridge.cleanDomainInput(config.spoofSni)}")
-    } else if (config.autoSpoofSni) {
+    } else if (config.autoSpoofSni && config.protocolType.usesXrayCore) {
         dpiTags.add("AutoSpoof")
     }
-    if (config.enableTlsFragment) {
+    if (config.enableTlsFragment && config.protocolType.usesXrayCore) {
         dpiTags.add("Frag:${config.fragmentPackets} (${config.fragmentLength})")
     }
-    if (dpiTags.isNotEmpty() && config.protocolType.usesXrayCore) {
+    if (config.autoFailover) {
+        dpiTags.add("Auto-Failover")
+    }
+    if (config.enableLanShare) {
+        dpiTags.add("📡 Hotspot :${config.lanShareSocksPort}/:${config.lanShareHttpPort}")
+    }
+    if (dpiTags.isNotEmpty()) {
         hero.addView(Ui.text(ctx, "🛡 ${dpiTags.joinToString(" • ")}", 10f, AppColors.EMERALD, bold = true).apply {
             setPadding(0, Ui.dp(ctx, 6), 0, 0)
         })
@@ -204,6 +219,47 @@ fun MainActivity.buildHomeTab(): View {
     updateIpUi()
     liveUpdaters.add { updateIpUi() }
     root.addView(ipCard)
+
+    // ==================== HOTSPOT / LAN VPN SHARE CARD (2-IN-1 v5.4) ====================
+    val lanCard = Ui.card(ctx, 12)
+    lanCard.addView(Ui.toggleRow(
+        ctx,
+        "📡 Phát VPN qua Hotspot / Wi-Fi LAN",
+        "Biến Android thành trạm phát SOCKS5 :${config.lanShareSocksPort} & HTTP :${config.lanShareHttpPort} cho iPhone/Laptop xài chung VPN.",
+        config.enableLanShare
+    ) { enabled ->
+        config.enableLanShare = enabled
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true) else rebuildCurrentTab()
+    })
+    if (config.enableLanShare) {
+        val shareIps = NetworkDiagnostics.detectShareableLanIps(ctx)
+        val primaryIp = shareIps.firstOrNull()?.second ?: "192.168.43.1"
+        val ipLines = if (shareIps.isEmpty()) {
+            "Bật Điểm truy cập cá nhân (Hotspot) hoặc Wi-Fi — mặc định Android Hotspot: 192.168.43.1:${config.lanShareSocksPort}"
+        } else {
+            shareIps.joinToString("\n") { (lbl, ip) ->
+                "• $lbl: socks5://$ip:${config.lanShareSocksPort}  |  http://$ip:${config.lanShareHttpPort}"
+            }
+        }
+        lanCard.addView(Ui.text(ctx, ipLines, 11f, AppColors.EMERALD, bold = true, mono = true).apply {
+            setPadding(0, Ui.dp(ctx, 8), 0, 0)
+        })
+        val lanBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        Ui.addRowItem(lanBtnRow, Ui.actionButton(ctx, "📷 QR SOCKS5 cho iPhone", AppColors.EMERALD, heightDp = 35, textSizeSp = 11f) {
+            showHotspotShareQrDialog(primaryIp, isHttp = false)
+        }, 1.2f)
+        Ui.addRowItem(lanBtnRow, Ui.actionButton(ctx, "📋 Copy S5", AppColors.PILL_DARK, AppColors.CYAN, heightDp = 35, textSizeSp = 11f) {
+            val link = "socks5://$primaryIp:${config.lanShareSocksPort}#Proxyan-Hotspot"
+            copyToClipboard("Proxyan Hotspot", link, "✓ Đã copy $link")
+        }, 0.8f, 6)
+        Ui.addRowItem(lanBtnRow, Ui.actionButton(ctx, "📷 QR HTTP", AppColors.BLUE, heightDp = 35, textSizeSp = 11f) {
+            showHotspotShareQrDialog(primaryIp, isHttp = true)
+        }, 0.85f, 6)
+        lanCard.addView(lanBtnRow)
+    }
+    root.addView(lanCard)
 
     // ==================== QUICK ACTIONS ====================
     val quickRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 12), 0, 0) }
@@ -303,6 +359,9 @@ fun MainActivity.buildHomeTab(): View {
             val subLine = buildString {
                 if (!item.groupName.isNullOrEmpty()) append(item.groupName).append(" • ")
                 append(item.config.host).append(":").append(item.config.port)
+                if (item.config.nodeSpoofSni.trim().isNotEmpty()) {
+                    append(" • SNI:").append(item.config.nodeSpoofSni.trim())
+                }
             }
             infoCol.addView(Ui.text(ctx, subLine, 10f, AppColors.TEXT_SUB, mono = true))
             left.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -605,6 +664,12 @@ fun MainActivity.showProfileQrDialog(item: SavedProxyProfile) {
 fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
     val ctx = this
     var chosenProto = existing?.config?.protocolType ?: ProxyProtocol.SOCKS5
+    var vFields = if (chosenProto.usesXrayCore) {
+        XrayNodeInspector.parse(existing?.config?.rawUri ?: "", chosenProto) ?: XrayNodeInspector.defaultFields(chosenProto)
+    } else {
+        XrayNodeInspector.defaultFields(ProxyProtocol.VLESS)
+    }
+    var isSyncingRaw = false
 
     val scroll = ScrollView(ctx)
     val box = LinearLayout(ctx).apply {
@@ -612,18 +677,18 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
         setPadding(Ui.dp(ctx, 18), Ui.dp(ctx, 6), Ui.dp(ctx, 18), Ui.dp(ctx, 6))
     }
 
-    box.addView(Ui.text(ctx, "Giao thức:", 12f, AppColors.TEXT_SUB).apply { setPadding(0, 0, 0, Ui.dp(ctx, 4)) })
-    val protoRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
-    fun renderProtoChips() {
-        protoRow.removeAllViews()
-        for (p in ProxyProtocol.values()) {
-            protoRow.addView(Ui.chip(ctx, p.badge, chosenProto == p, UiX.badgeColor(p)) {
-                chosenProto = p
-                renderProtoChips()
-            })
-        }
+    fun addField(parent: LinearLayout, label: String, et: EditText) {
+        parent.addView(Ui.text(ctx, label, 11.5f, AppColors.TEXT_SUB, bold = true).apply {
+            setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4))
+        })
+        parent.addView(et)
     }
-    renderProtoChips()
+
+    val nameEt = Ui.editText(ctx, existing?.name ?: "", "Tên máy chủ (vd: Singapore VIP)", InputType.TYPE_CLASS_TEXT)
+    addField(box, "Tên hiển thị:", nameEt)
+
+    box.addView(Ui.text(ctx, "Giao thức:", 11.5f, AppColors.TEXT_SUB, bold = true).apply { setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4)) })
+    val protoRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
     val protoScroll = android.widget.HorizontalScrollView(ctx).apply {
         isHorizontalScrollBarEnabled = false
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -631,37 +696,275 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
     protoScroll.addView(protoRow)
     box.addView(protoScroll)
 
-    fun addField(label: String, et: EditText) {
-        box.addView(Ui.text(ctx, label, 12f, AppColors.TEXT_SUB).apply { setPadding(0, Ui.dp(ctx, 9), 0, Ui.dp(ctx, 4)) })
-        box.addView(et)
+    // Direct SOCKS5 / HTTP container
+    val directBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    val hostEt = Ui.editText(ctx, existing?.config?.host ?: "192.168.43.1", "192.168.43.1 hoặc domain", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+    addField(directBox, "Địa chỉ Host / IP:", hostEt)
+    val portEt = Ui.editText(ctx, (existing?.config?.port ?: 1080).toString(), "1080", InputType.TYPE_CLASS_NUMBER)
+    addField(directBox, "Cổng (Port):", portEt)
+    val userEt = Ui.editText(ctx, existing?.config?.username ?: "", "Tùy chọn (SOCKS5/HTTP)", InputType.TYPE_CLASS_TEXT)
+    addField(directBox, "Username (tùy chọn):", userEt)
+    val passEt = Ui.editText(ctx, existing?.config?.password ?: "", "Tùy chọn (SOCKS5/HTTP)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+    addField(directBox, "Password (tùy chọn):", passEt)
+    box.addView(directBox)
+
+    // Xray container (Raw Link + Visual Node Editor + Per-Node Spoof SNI)
+    val xrayBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    val rawEt = Ui.editText(ctx, existing?.config?.rawUri ?: "", "vless://... / vmess://... / trojan://... / ss://... / hy2://... / wg://...", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+    addField(xrayBox, "Link gốc Xray (tự đồng bộ 2 chiều với bảng chỉnh sửa bên dưới):", rawEt)
+
+    val visualContainer = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.roundedBg(ctx, AppColors.CARD_DARK, 11, AppColors.BORDER_DARK, 1)
+        setPadding(Ui.dp(ctx, 11), Ui.dp(ctx, 10), Ui.dp(ctx, 11), Ui.dp(ctx, 11))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 10)
+        }
+    }
+    xrayBox.addView(visualContainer)
+
+    val nodeSpoofContainer = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.roundedBg(ctx, AppColors.CARD_DARK, 11, AppColors.BORDER_DARK, 1)
+        setPadding(Ui.dp(ctx, 11), Ui.dp(ctx, 10), Ui.dp(ctx, 11), Ui.dp(ctx, 11))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 10)
+        }
+    }
+    nodeSpoofContainer.addView(Ui.sectionTitle(ctx, "🛡 SPOOF SNI / BUG HOST RIÊNG CHO NODE NÀY", AppColors.CYAN))
+    nodeSpoofContainer.addView(Ui.text(ctx, "Ưu tiên cao hơn Spoof SNI chung của app. Để trống = dùng theo cài đặt chung.", 10.5f, AppColors.TEXT_SUB).apply {
+        setPadding(0, Ui.dp(ctx, 3), 0, Ui.dp(ctx, 6))
+    })
+    val nodeSpoofEt = Ui.editText(ctx, existing?.config?.nodeSpoofSni ?: "", "Trống = theo App (vd: m.tiktok.com, zalo.me)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+    nodeSpoofContainer.addView(nodeSpoofEt)
+    val spoofPresets = listOf(
+        "Theo App" to "",
+        "Speedtest" to "www.speedtest.com",
+        "TikTok" to "m.tiktok.com",
+        "YouTube" to "m.youtube.com",
+        "Zalo" to "zalo.me",
+        "Liên Quân" to "dl.kgvn.garenanow.com",
+        "Facebook" to "m.facebook.com"
+    )
+    val spoofChipRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+    fun renderNodeSpoofChips() {
+        spoofChipRow.removeAllViews()
+        val curClean = XrayBridge.cleanDomainInput(nodeSpoofEt.text.toString())
+        for ((lbl, dom) in spoofPresets) {
+            spoofChipRow.addView(Ui.chip(ctx, lbl, curClean == dom, AppColors.BLUE) {
+                nodeSpoofEt.setText(dom)
+                renderNodeSpoofChips()
+            })
+        }
+    }
+    renderNodeSpoofChips()
+    nodeSpoofContainer.addView(android.widget.HorizontalScrollView(ctx).apply {
+        isHorizontalScrollBarEnabled = false
+        setPadding(0, Ui.dp(ctx, 6), 0, 0)
+        addView(spoofChipRow)
+    })
+    xrayBox.addView(nodeSpoofContainer)
+    box.addView(xrayBox)
+
+    fun pushVisualToRaw() {
+        if (!chosenProto.usesXrayCore) return
+        vFields.protocolType = chosenProto
+        val rebuilt = XrayNodeInspector.buildUri(vFields, nameEt.text.toString()) ?: return
+        isSyncingRaw = true
+        rawEt.setText(rebuilt)
+        isSyncingRaw = false
     }
 
-    val nameEt = Ui.editText(ctx, existing?.name ?: "", "Tên máy chủ (vd: Proxyan SOCKS5)", InputType.TYPE_CLASS_TEXT)
-    addField("Tên hiển thị:", nameEt)
+    fun renderVisualFields() {
+        visualContainer.removeAllViews()
+        if (!chosenProto.usesXrayCore) return
+        visualContainer.addView(Ui.sectionTitle(ctx, "🛠 CHỈNH SỬA TRỰC TIẾP THÔNG SỐ NODE (${chosenProto.badge})", AppColors.EMERALD))
 
-    val hostEt = Ui.editText(ctx, existing?.config?.host ?: "192.168.43.1", "192.168.43.1 hoặc domain", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-    addField("Địa chỉ Host / IP:", hostEt)
+        val vHostEt = Ui.editText(ctx, vFields.host, "server.example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI) { v ->
+            vFields.host = v
+            pushVisualToRaw()
+        }
+        addField(visualContainer, "Máy chủ (IP / Domain):", vHostEt)
 
-    val portEt = Ui.editText(ctx, (existing?.config?.port ?: 1080).toString(), "1080", InputType.TYPE_CLASS_NUMBER)
-    addField("Cổng (Port):", portEt)
+        val vPortEt = Ui.editText(ctx, vFields.port.toString(), "443", InputType.TYPE_CLASS_NUMBER) { v ->
+            v.trim().toIntOrNull()?.let { if (it in 1..65535) { vFields.port = it; pushVisualToRaw() } }
+        }
+        addField(visualContainer, "Cổng (Port):", vPortEt)
 
-    val userEt = Ui.editText(ctx, existing?.config?.username ?: "", "Tùy chọn (SOCKS5/HTTP)", InputType.TYPE_CLASS_TEXT)
-    addField("Username (tùy chọn):", userEt)
+        val credTitle = when (chosenProto) {
+            ProxyProtocol.VLESS, ProxyProtocol.VMESS -> "UUID:"
+            ProxyProtocol.WIREGUARD -> "Private Key:"
+            else -> "Mật khẩu (Password):"
+        }
+        val vCredEt = Ui.editText(ctx, vFields.credential, "UUID / Mật khẩu / Khóa...", InputType.TYPE_CLASS_TEXT) { v ->
+            vFields.credential = v
+            pushVisualToRaw()
+        }
+        addField(visualContainer, credTitle, vCredEt)
 
-    val passEt = Ui.editText(ctx, existing?.config?.password ?: "", "Tùy chọn (SOCKS5/HTTP)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-    addField("Password (tùy chọn):", passEt)
+        if (chosenProto == ProxyProtocol.VLESS || chosenProto == ProxyProtocol.VMESS ||
+            chosenProto == ProxyProtocol.SHADOWSOCKS || chosenProto == ProxyProtocol.WIREGUARD) {
+            val cfTitle = when (chosenProto) {
+                ProxyProtocol.SHADOWSOCKS -> "Cipher (aes-256-gcm, chacha20-ietf-poly1305...):"
+                ProxyProtocol.VMESS -> "Mã hóa (auto, aes-128-gcm, none):"
+                ProxyProtocol.WIREGUARD -> "Server Public Key:"
+                else -> "Flow (trống hoặc xtls-rprx-vision):"
+            }
+            val vCfEt = Ui.editText(ctx, vFields.cipherOrFlow, if (chosenProto == ProxyProtocol.VLESS) "Trống hoặc xtls-rprx-vision" else "Cipher / Key", InputType.TYPE_CLASS_TEXT) { v ->
+                vFields.cipherOrFlow = v
+                pushVisualToRaw()
+            }
+            addField(visualContainer, cfTitle, vCfEt)
+        }
 
-    val rawEt = Ui.editText(ctx, existing?.config?.rawUri ?: "", "vless://... / vmess://... / trojan://... / ss://... / hy2://... / wg://...", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
-    addField("Link cấu hình Xray (bắt buộc với VLESS/VMess/Trojan/SS/HY2/WG):", rawEt)
+        if (chosenProto == ProxyProtocol.VLESS || chosenProto == ProxyProtocol.VMESS || chosenProto == ProxyProtocol.TROJAN) {
+            visualContainer.addView(Ui.text(ctx, "Transport (Mạng truyền tải):", 11.5f, AppColors.TEXT_SUB, bold = true).apply {
+                setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4))
+            })
+            val nets = if (chosenProto == ProxyProtocol.VMESS) listOf("tcp", "ws", "grpc", "httpupgrade", "xhttp", "h2")
+            else listOf("tcp", "ws", "grpc", "httpupgrade", "xhttp", "http")
+            val netChips = nets.map { n ->
+                Ui.chip(ctx, n.uppercase(Locale.US), vFields.network.equals(n, ignoreCase = true), AppColors.BLUE) {
+                    vFields.network = n
+                    pushVisualToRaw()
+                    renderVisualFields()
+                }
+            }
+            visualContainer.addView(Ui.horizontalChips(ctx, netChips))
+
+            visualContainer.addView(Ui.text(ctx, "Bảo mật (Security):", 11.5f, AppColors.TEXT_SUB, bold = true).apply {
+                setPadding(0, Ui.dp(ctx, 8), 0, Ui.dp(ctx, 4))
+            })
+            val secs = if (chosenProto == ProxyProtocol.VMESS) listOf("none", "tls") else listOf("none", "tls", "reality")
+            val secChips = secs.map { s ->
+                Ui.chip(ctx, s.uppercase(Locale.US), vFields.security.equals(s, ignoreCase = true), AppColors.EMERALD) {
+                    vFields.security = s
+                    pushVisualToRaw()
+                    renderVisualFields()
+                }
+            }
+            visualContainer.addView(Ui.horizontalChips(ctx, secChips))
+
+            if (!vFields.network.equals("tcp", ignoreCase = true)) {
+                val vWsHostEt = Ui.editText(ctx, vFields.wsHost, "WS / HTTP Host header", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI) { v ->
+                    vFields.wsHost = v
+                    pushVisualToRaw()
+                }
+                addField(visualContainer, "WS / HTTP Host:", vWsHostEt)
+
+                val isGrpc = vFields.network.equals("grpc", ignoreCase = true)
+                val vPathEt = Ui.editText(ctx, vFields.path, if (isGrpc) "serviceName" else "/path", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI) { v ->
+                    vFields.path = v
+                    pushVisualToRaw()
+                }
+                addField(visualContainer, if (isGrpc) "gRPC Service Name:" else "Path:", vPathEt)
+            }
+        } else if (chosenProto == ProxyProtocol.WIREGUARD) {
+            val vWgAddrEt = Ui.editText(ctx, vFields.path, "172.16.0.2/32", InputType.TYPE_CLASS_TEXT) { v ->
+                vFields.path = v
+                pushVisualToRaw()
+            }
+            addField(visualContainer, "Địa chỉ TUN nội bộ (Address):", vWgAddrEt)
+        }
+
+        val showTlsFields = chosenProto == ProxyProtocol.HYSTERIA2 ||
+            ((chosenProto == ProxyProtocol.VLESS || chosenProto == ProxyProtocol.VMESS || chosenProto == ProxyProtocol.TROJAN) &&
+                (vFields.security.equals("tls", ignoreCase = true) || vFields.security.equals("reality", ignoreCase = true)))
+        if (showTlsFields) {
+            val vSniEt = Ui.editText(ctx, vFields.sni, "sni.example.com", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI) { v ->
+                vFields.sni = v
+                pushVisualToRaw()
+            }
+            addField(visualContainer, "TLS SNI gốc:", vSniEt)
+
+            if (chosenProto != ProxyProtocol.HYSTERIA2) {
+                val vFpEt = Ui.editText(ctx, vFields.fingerprint, "chrome", InputType.TYPE_CLASS_TEXT) { v ->
+                    vFields.fingerprint = v
+                    pushVisualToRaw()
+                }
+                addField(visualContainer, "Fingerprint (fp):", vFpEt)
+            }
+        }
+
+        if ((chosenProto == ProxyProtocol.VLESS || chosenProto == ProxyProtocol.TROJAN) &&
+            vFields.security.equals("reality", ignoreCase = true)) {
+            val vPbkEt = Ui.editText(ctx, vFields.realityPubKey, "Reality Public Key (pbk)", InputType.TYPE_CLASS_TEXT) { v ->
+                vFields.realityPubKey = v
+                pushVisualToRaw()
+            }
+            addField(visualContainer, "Reality Public Key (pbk):", vPbkEt)
+
+            val vSidEt = Ui.editText(ctx, vFields.realityShortId, "Reality Short ID (sid)", InputType.TYPE_CLASS_TEXT) { v ->
+                vFields.realityShortId = v
+                pushVisualToRaw()
+            }
+            addField(visualContainer, "Reality Short ID (sid):", vSidEt)
+        }
+    }
+
+    fun syncVisibilityAndProto() {
+        directBox.visibility = if (chosenProto.usesXrayCore) View.GONE else View.VISIBLE
+        xrayBox.visibility = if (chosenProto.usesXrayCore) View.VISIBLE else View.GONE
+        renderVisualFields()
+    }
+
+    fun renderProtoChips() {
+        protoRow.removeAllViews()
+        for (p in ProxyProtocol.values()) {
+            protoRow.addView(Ui.chip(ctx, p.badge, chosenProto == p, UiX.badgeColor(p)) {
+                val wasXray = chosenProto.usesXrayCore
+                chosenProto = p
+                if (!p.usesXrayCore) {
+                    if (p == ProxyProtocol.SOCKS5 && portEt.text.toString().trim() == "8080") portEt.setText("1080")
+                    if (p == ProxyProtocol.HTTP && portEt.text.toString().trim() == "1080") portEt.setText("8080")
+                } else {
+                    if (!wasXray || rawEt.text.toString().trim().isEmpty()) {
+                        vFields = XrayNodeInspector.defaultFields(p)
+                    } else {
+                        vFields.protocolType = p
+                        pushVisualToRaw()
+                    }
+                }
+                renderProtoChips()
+                syncVisibilityAndProto()
+            })
+        }
+    }
+
+    rawEt.addTextChangedListener(object : android.text.TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun afterTextChanged(s: android.text.Editable?) {
+            if (isSyncingRaw || !chosenProto.usesXrayCore) return
+            val txt = s?.toString()?.trim() ?: ""
+            if (txt.isEmpty()) return
+            val parsed = XrayNodeInspector.parse(txt, chosenProto) ?: return
+            vFields = parsed
+            if (chosenProto != parsed.protocolType) {
+                chosenProto = parsed.protocolType
+                renderProtoChips()
+            }
+            if (nameEt.text.toString().trim().isEmpty() && parsed.remark.isNotEmpty()) {
+                nameEt.setText(parsed.remark)
+            }
+            renderVisualFields()
+        }
+    })
+
+    renderProtoChips()
+    syncVisibilityAndProto()
 
     val holder = arrayOfNulls<AlertDialog>(1)
     val row = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 14), 0, Ui.dp(ctx, 4)) }
     Ui.addRowItem(row, Ui.actionButton(ctx, if (existing != null) "💾 Lưu thay đổi" else "💾 Thêm máy chủ", AppColors.EMERALD, heightDp = 38, textSizeSp = 12f) {
         val proto = chosenProto
+        if (proto.usesXrayCore && rawEt.text.toString().trim().isEmpty()) {
+            pushVisualToRaw()
+        }
         val raw = rawEt.text.toString().trim()
         if (proto.usesXrayCore) {
             if (raw.isEmpty()) {
-                toast("Hãy dán link cấu hình cho ${proto.displayName}")
+                toast("Hãy dán link hoặc nhập Host/Port/UUID cho ${proto.displayName}")
                 return@actionButton
             }
             val err = XrayBridge.validateLink(raw)
@@ -677,16 +980,18 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
             toast("Địa chỉ Host hoặc Port không hợp lệ")
             return@actionButton
         }
+        val cleanNodeSni = if (proto.usesXrayCore) XrayBridge.cleanDomainInput(nodeSpoofEt.text.toString()) else ""
         val base = (existing?.config ?: ProxyConfigModel()).copyConfig()
         val newCfg = base.copy(
-            protocolType = proto,
+            protocolType = parsed?.protocolType ?: proto,
             rawUri = if (proto.usesXrayCore) raw else "",
             host = host,
             port = port,
             username = if (proto.usesXrayCore) "" else userEt.text.toString().trim(),
-            password = if (proto.usesXrayCore) "" else passEt.text.toString()
+            password = if (proto.usesXrayCore) "" else passEt.text.toString(),
+            nodeSpoofSni = cleanNodeSni
         )
-        val name = nameEt.text.toString().trim().ifEmpty { "${proto.badge} $host:$port" }
+        val name = nameEt.text.toString().trim().ifEmpty { "${newCfg.protocolType.badge} $host:$port" }
         val wasActive = existing != null && isProfileSelected(existing)
         if (existing != null) {
             val idx = profiles.indexOfFirst { it.id == existing.id }
@@ -699,10 +1004,10 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
             profiles.add(0, SavedProxyProfile(name = name, config = newCfg))
         }
         SharedStore.saveProfiles(profiles)
-        if (wasActive) {
+        if (wasActive || existing == null) {
             config = mergingUserRules(newCfg, config)
             SharedStore.saveConfig(config)
-            if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+            if (wasActive && VpnManager.isActiveOrBusy()) doStartVpn(true)
         }
         holder[0]?.dismiss()
         VpnManager.infoBanner = if (existing != null) "✓ Đã cập nhật $name" else "✓ Đã thêm máy chủ $name"
@@ -715,7 +1020,7 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
 
     scroll.addView(box)
     val dlg = AlertDialog.Builder(ctx)
-        .setTitle(if (existing != null) "Sửa máy chủ" else "Thêm máy chủ thủ công")
+        .setTitle(if (existing != null) "Sửa chi tiết máy chủ" else "Thêm máy chủ thủ công")
         .setView(scroll)
         .create()
     holder[0] = dlg

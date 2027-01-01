@@ -58,6 +58,139 @@ object NetworkChecker {
         }
     }
 
+    fun probeHttp204ViaProxySync(cfg: ProxyConfigModel, timeoutMs: Int = 3500, protect: Boolean = true): Int? {
+        val cleanHost = cfg.host.trim().trim('[', ']', ' ')
+        if (cleanHost.isEmpty() || cfg.port !in 1..65535) return null
+        val targetHost = "cp.cloudflare.com"
+        val startNs = System.nanoTime()
+        var sock: Socket? = null
+        return try {
+            sock = Socket()
+            if (protect) {
+                try { ProxyVpnService.protectSocket(sock) } catch (_: Throwable) {}
+            }
+            sock.tcpNoDelay = true
+            sock.soTimeout = maxOf(800, timeoutMs)
+            sock.connect(InetSocketAddress(cleanHost, cfg.port), minOf(timeoutMs, 2400))
+            val out = sock.getOutputStream()
+            val inp = sock.getInputStream()
+
+            fun readExact(len: Int): ByteArray? {
+                val buf = ByteArray(len)
+                var got = 0
+                while (got < len) {
+                    val n = inp.read(buf, got, len - got)
+                    if (n <= 0) return null
+                    got += n
+                }
+                return buf
+            }
+
+            fun readHttpStatusCode(): Int? {
+                val buf = ByteArray(256)
+                var total = 0
+                while (total < 64) {
+                    val n = inp.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                    val s = String(buf, 0, total, Charsets.ISO_8859_1)
+                    if (s.contains("\r\n") || total >= 16) {
+                        val firstLine = s.substringBefore("\r\n")
+                        val parts = firstLine.split(" ").filter { it.isNotEmpty() }
+                        if (parts.size >= 2 && parts[0].uppercase(Locale.US).startsWith("HTTP/")) {
+                            return parts[1].toIntOrNull()
+                        }
+                        break
+                    }
+                }
+                return null
+            }
+
+            if (cfg.protocolType == ProxyProtocol.HTTP) {
+                val authHeader = if (cfg.username.isNotEmpty() || cfg.password.isNotEmpty()) {
+                    val b64 = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                    "Proxy-Authorization: Basic $b64\r\n"
+                } else ""
+                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.4\r\n${authHeader}Connection: close\r\n\r\n"
+                out.write(req.toByteArray(Charsets.UTF_8))
+                out.flush()
+                val code = readHttpStatusCode() ?: return null
+                if (code !in 200..399) return null
+            } else {
+                val hasAuth = cfg.username.isNotEmpty() || cfg.password.isNotEmpty()
+                val greeting = if (hasAuth) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00)
+                out.write(greeting)
+                out.flush()
+                val methodResp = readExact(2) ?: return null
+                if (methodResp[0].toInt() != 0x05) return null
+                when (methodResp[1].toInt() and 0xFF) {
+                    0x00 -> {}
+                    0x02 -> {
+                        val uBytes = cfg.username.toByteArray(Charsets.UTF_8)
+                        val pBytes = cfg.password.toByteArray(Charsets.UTF_8)
+                        if (uBytes.size > 255 || pBytes.size > 255) return null
+                        val authPkt = ByteArray(3 + uBytes.size + pBytes.size)
+                        authPkt[0] = 0x01
+                        authPkt[1] = uBytes.size.toByte()
+                        System.arraycopy(uBytes, 0, authPkt, 2, uBytes.size)
+                        authPkt[2 + uBytes.size] = pBytes.size.toByte()
+                        System.arraycopy(pBytes, 0, authPkt, 3 + uBytes.size, pBytes.size)
+                        out.write(authPkt)
+                        out.flush()
+                        val authResp = readExact(2) ?: return null
+                        if (authResp[1].toInt() != 0x00) return null
+                    }
+                    else -> return null
+                }
+
+                val hBytes = targetHost.toByteArray(Charsets.UTF_8)
+                val connReq = ByteArray(7 + hBytes.size)
+                connReq[0] = 0x05
+                connReq[1] = 0x01
+                connReq[2] = 0x00
+                connReq[3] = 0x03
+                connReq[4] = hBytes.size.toByte()
+                System.arraycopy(hBytes, 0, connReq, 5, hBytes.size)
+                connReq[5 + hBytes.size] = 0x00
+                connReq[6 + hBytes.size] = 0x50 // port 80
+                out.write(connReq)
+                out.flush()
+
+                val repHead = readExact(4) ?: return null
+                if (repHead[0].toInt() != 0x05 || repHead[1].toInt() != 0x00) return null
+                when (repHead[3].toInt() and 0xFF) {
+                    0x01 -> readExact(6) ?: return null
+                    0x04 -> readExact(18) ?: return null
+                    0x03 -> {
+                        val lenB = readExact(1) ?: return null
+                        readExact((lenB[0].toInt() and 0xFF) + 2) ?: return null
+                    }
+                    else -> return null
+                }
+
+                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.4\r\nConnection: close\r\n\r\n"
+                out.write(httpReq.toByteArray(Charsets.UTF_8))
+                out.flush()
+                val code = readHttpStatusCode() ?: return null
+                if (code !in 200..399) return null
+            }
+
+            maxOf(1, ((System.nanoTime() - startNs) / 1_000_000L).toInt())
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { sock?.close() } catch (_: Throwable) {}
+        }
+    }
+
+    fun measureRealProxyPing(cfg: ProxyConfigModel, timeoutMs: Int = 3500, callback: (Int?) -> Unit) {
+        val snap = cfg.copyConfig()
+        ioPool.execute {
+            val ms = probeHttp204ViaProxySync(snap, timeoutMs = timeoutMs, protect = true)
+            runOnMain { callback(ms) }
+        }
+    }
+
     fun fetchPublicIp(callback: (Result<PublicIpInfo>) -> Unit) {
         ioPool.execute {
             fun httpsGet(urlStr: String, timeoutMs: Int = 6000): String? {
@@ -67,7 +200,7 @@ object NetworkChecker {
                         requestMethod = "GET"
                         connectTimeout = timeoutMs
                         readTimeout = timeoutMs
-                        setRequestProperty("User-Agent", "Proxyan-Android/5.3")
+                        setRequestProperty("User-Agent", "Proxyan-Android/5.4")
                         setRequestProperty("Accept", "application/json,text/plain,*/*")
                     }
                     if (conn.responseCode in 200..299) {
@@ -284,13 +417,13 @@ object NetworkChecker {
             }
 
             try {
-                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.3")
+                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.4")
                 var text = first.first
                 var quota = first.second
                 val finalName = first.third
                 var results = if (text != null) parseSubscriptionText(text, subscriptionId, finalName) else emptyList()
                 if (results.isEmpty()) {
-                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.3")
+                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.4")
                     val secondText = second.first
                     if (secondText != null) {
                         text = secondText
@@ -353,7 +486,7 @@ class DownloadSpeedTester {
                 requestMethod = "GET"
                 connectTimeout = 6000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "Proxyan-Android/5.3")
+                setRequestProperty("User-Agent", "Proxyan-Android/5.4")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             activeConn = conn

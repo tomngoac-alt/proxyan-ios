@@ -18,19 +18,6 @@ settings:
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
-    LIBRARY_SEARCH_PATHS:
-      - "$(inherited)"
-      - "$(PROJECT_DIR)/Frameworks/LibXray"
-    SWIFT_INCLUDE_PATHS:
-      - "$(inherited)"
-      - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
-    HEADER_SEARCH_PATHS:
-      - "$(inherited)"
-      - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
-    OTHER_LDFLAGS:
-      - "$(inherited)"
-      - "-lXray"
-      - "-lresolv"
 
 targets:
   ProxyanClient:
@@ -51,10 +38,25 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: ProxyanClient/ProxyanClient.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "5.3"
-        CURRENT_PROJECT_VERSION: "11"
+        MARKETING_VERSION: "5.4"
+        CURRENT_PROJECT_VERSION: "12"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray"
+        SWIFT_INCLUDE_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lXray"
+          - "-lresolv"
     dependencies:
       - target: PacketTunnel
+        embed: true
+      - target: ProxyanWidget
         embed: true
 
   PacketTunnel:
@@ -74,9 +76,46 @@ targets:
         INFOPLIST_FILE: PacketTunnel/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
-        MARKETING_VERSION: "5.3"
-        CURRENT_PROJECT_VERSION: "11"
+        MARKETING_VERSION: "5.4"
+        CURRENT_PROJECT_VERSION: "12"
         SKIP_INSTALL: YES
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray"
+        SWIFT_INCLUDE_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lXray"
+          - "-lresolv"
     dependencies:
       - package: Tun2SocksKit
         product: Tun2SocksKit
+
+  ProxyanWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: ProxyanWidget
+        excludes:
+          - Info.plist
+          - ProxyanWidget.entitlements
+      - path: Shared/ProxyProfile.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.proxyan.client.ProxyanWidget
+        PRODUCT_NAME: ProxyanWidget
+        INFOPLIST_FILE: ProxyanWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: ProxyanWidget/ProxyanWidget.entitlements
+        MARKETING_VERSION: "5.4"
+        CURRENT_PROJECT_VERSION: "12"
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework

@@ -2,17 +2,30 @@ import Darwin
 import Foundation
 import NetworkExtension
 import Tun2SocksKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var activeConfig: ProxyConfigModel = ProxyConfigModel()
     private var xrayStarted: Bool = false
     private var tun2socksStarted: Bool = false
+    private var currentTunTargetHost: String = ""
+    private var currentTunTargetPort: Int = 0
     private var isStopping: Bool = false
     private var flushedUp: UInt64 = 0
     private var flushedDown: UInt64 = 0
     private var connectedAtEpoch: TimeInterval = 0
     private var flushTimer: DispatchSourceTimer?
+
+    // Auto-Failover Watchdog (v5.4)
+    private var failoverTimer: DispatchSourceTimer?
+    private let failoverQueue = DispatchQueue(label: "com.proxyan.client.tunnel.failover", qos: .utility)
+    private var failoverStrikes: Int = 0
+    private var isCheckingFailover: Bool = false
+    private let bannerLock = NSLock()
+    private var pendingFailoverBanner: String? = nil
 
     // KVO observer on `defaultPath` to recover automatically on Wi-Fi <-> 4G handoff / wake from sleep
     private static var defaultPathKvoContext: UInt8 = 0
@@ -110,6 +123,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 enableUdp: cfg.enableUdp,
                 blockAds: cfg.blockAds,
                 routingMode: cfg.routingMode,
+                nodeSpoofSni: cfg.nodeSpoofSni,
                 autoSpoofSni: cfg.autoSpoofSni,
                 enableSpoofSni: cfg.enableSpoofSni,
                 spoofSni: cfg.spoofSni,
@@ -266,6 +280,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     enableUdp: effectiveUdp,
                     mtu: safeMtu
                 )
+                self.currentTunTargetHost = targetHost
+                self.currentTunTargetPort = targetPort
                 self.tun2socksStarted = true
                 Socks5Tunnel.run(withConfig: .string(content: yaml)) { [weak self] code in
                     let wasStopping = self?.isStopping ?? false
@@ -275,8 +291,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     }
                 }
                 self.startTrafficFlushTimer()
+                self.startFailoverWatchdog()
                 let modeLabel = cfg.routingMode == .bypassVN ? "BypassVN" : "Global"
                 let sniTag: String = {
+                    if !cfg.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                        return " +NodeSNI:\(XrayBridge.cleanDomainInput(cfg.nodeSpoofSni))"
+                    }
                     if cfg.enableSpoofSni && !cfg.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
                         return " +Spoof:\(XrayBridge.cleanDomainInput(cfg.spoofSni))"
                     }
@@ -288,6 +308,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }
 
+            SharedStore.syncWidgetState(isConnected: true, config: cfg)
+            Self.reloadWidgets()
             self.startPathObserver()
             completionHandler(nil)
         }
@@ -296,6 +318,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         isStopping = true
         stopPathObserver()
+        stopFailoverWatchdog()
         flushTimer?.cancel()
         flushTimer = nil
         if tun2socksStarted {
@@ -307,6 +330,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             XrayBridge.stopXray()
             xrayStarted = false
         }
+        SharedStore.syncWidgetState(isConnected: false)
+        Self.reloadWidgets()
         SharedStore.appendLog("NGẮT KẾT NỐI (mã \(reason.rawValue))")
         completionHandler()
     }
@@ -318,6 +343,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         if req == "stats" {
             let st = (tun2socksStarted && activeConfig.protocolType != .http) ? Socks5Tunnel.stats : nil
+            bannerLock.lock()
+            let banner = pendingFailoverBanner
+            pendingFailoverBanner = nil
+            bannerLock.unlock()
+
             let payload = TunnelStatsPayload(
                 bytesUp: UInt64(max(0, st?.up.bytes ?? 0)),
                 bytesDown: UInt64(max(0, st?.down.bytes ?? 0)),
@@ -325,7 +355,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 packetsDown: UInt64(max(0, st?.down.packets ?? 0)),
                 connectedAtEpoch: connectedAtEpoch,
                 statsSupported: activeConfig.protocolType != .http,
-                tunnelRamMB: SharedStore.currentRamMB()
+                tunnelRamMB: SharedStore.currentRamMB(),
+                activeHost: activeConfig.host,
+                activePort: activeConfig.port,
+                activeProtoRaw: activeConfig.protocolType.rawValue,
+                failoverBanner: banner
             )
             let data = try? JSONEncoder().encode(payload)
             completionHandler?(data)
@@ -470,6 +504,282 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             flushedUp = curUp
             flushedDown = curDown
         }
+    }
+
+    // MARK: - Background Auto-Failover Watchdog (v5.4)
+
+    private static func reloadWidgets() {
+        #if canImport(WidgetKit)
+        if #available(iOS 14.0, *) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        #endif
+    }
+
+    private func startFailoverWatchdog() {
+        stopFailoverWatchdog()
+        guard activeConfig.autoFailover, activeConfig.protocolType != .http else { return }
+        failoverStrikes = 0
+        isCheckingFailover = false
+        let timer = DispatchSource.makeTimerSource(queue: failoverQueue)
+        timer.schedule(deadline: .now() + 25, repeating: 25)
+        timer.setEventHandler { [weak self] in
+            self?.runFailoverCheck()
+        }
+        timer.resume()
+        failoverTimer = timer
+    }
+
+    private func stopFailoverWatchdog() {
+        failoverTimer?.cancel()
+        failoverTimer = nil
+        failoverStrikes = 0
+        isCheckingFailover = false
+    }
+
+    private func isSameNode(_ a: ProxyConfigModel, _ b: ProxyConfigModel) -> Bool {
+        if a.protocolType != b.protocolType { return false }
+        if a.protocolType.usesXrayCore && !a.rawUri.isEmpty && !b.rawUri.isEmpty {
+            return a.rawUri == b.rawUri
+        }
+        return a.host == b.host && a.port == b.port
+    }
+
+    private func probeCurrentTunnelHealth() -> Bool {
+        if xrayStarted {
+            return NetworkDiagnostics.probeHttp204ViaProxy(
+                proxyHost: "127.0.0.1",
+                proxyPort: localXraySocksPort,
+                isHttpProxy: false,
+                timeoutMs: 3500
+            ) != nil
+        }
+        return NetworkDiagnostics.probeHttp204ViaProxy(
+            proxyHost: activeConfig.host,
+            proxyPort: activeConfig.port,
+            isHttpProxy: activeConfig.protocolType == .http,
+            username: activeConfig.username,
+            password: activeConfig.password,
+            timeoutMs: 3500
+        ) != nil
+    }
+
+    private func runFailoverCheck() {
+        guard !isStopping, activeConfig.autoFailover, !isCheckingFailover else { return }
+        guard self.defaultPath?.status == .satisfied else {
+            // Physical Wi-Fi/4G is offline — do not count strikes
+            failoverStrikes = 0
+            return
+        }
+        isCheckingFailover = true
+        defer { isCheckingFailover = false }
+
+        if probeCurrentTunnelHealth() {
+            failoverStrikes = 0
+            return
+        }
+
+        failoverStrikes += 1
+        if failoverStrikes < 3 {
+            return
+        }
+
+        // Confirm once more after 1.5s to avoid false positive during transient cell handoff
+        usleep(1_500_000)
+        if isStopping || probeCurrentTunnelHealth() {
+            failoverStrikes = 0
+            return
+        }
+
+        failoverStrikes = 0
+        performBackgroundFailover()
+    }
+
+    private func performBackgroundFailover() {
+        let allProfiles = SharedStore.loadProfiles()
+        // Prefer Xray candidates when Xray is active so Tun2SocksKit stays seamlessly attached to 127.0.0.1:10808
+        let compatible = allProfiles.filter { item in
+            guard !isSameNode(item.config, activeConfig) else { return false }
+            if xrayStarted {
+                return item.config.protocolType.usesXrayCore && !item.config.rawUri.isEmpty
+            }
+            return item.config.protocolType != .http
+        }
+        guard !compatible.isEmpty else { return }
+
+        let ordered = compatible.filter { $0.isPinned } + compatible.filter { !$0.isPinned }
+        let candidates = Array(ordered.prefix(6))
+
+        var bestCandidate: (SavedProxyProfile, Int)? = nil
+        let xrayCands = candidates.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
+        let socksCands = candidates.filter { !$0.config.protocolType.usesXrayCore }
+
+        if !xrayCands.isEmpty {
+            let delays = XrayBridge.pingBatch(
+                shareLinks: xrayCands.map { $0.config.rawUri },
+                nodeSpoofSnis: xrayCands.map { $0.config.nodeSpoofSni },
+                timeoutSec: 4,
+                globalConfig: activeConfig
+            )
+            for (i, item) in xrayCands.enumerated() where i < delays.count {
+                if let ms = delays[i], ms > 0 {
+                    if bestCandidate == nil || ms < bestCandidate!.1 {
+                        bestCandidate = (item, ms)
+                    }
+                }
+            }
+        }
+
+        for item in socksCands {
+            if let ms = NetworkDiagnostics.probeHttp204ViaProxy(
+                proxyHost: item.config.host,
+                proxyPort: item.config.port,
+                isHttpProxy: false,
+                username: item.config.username,
+                password: item.config.password,
+                timeoutMs: 3000
+            ), ms > 0 {
+                if bestCandidate == nil || ms < bestCandidate!.1 {
+                    bestCandidate = (item, ms)
+                }
+            }
+        }
+
+        guard let (winner, winnerMs) = bestCandidate, !isStopping else {
+            SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa tìm thấy node dự phòng sống.")
+            return
+        }
+
+        var nextCfg = activeConfig
+        nextCfg.protocolType = winner.config.protocolType
+        nextCfg.rawUri = winner.config.rawUri
+        nextCfg.host = winner.config.host
+        nextCfg.port = winner.config.port
+        nextCfg.username = winner.config.username
+        nextCfg.password = winner.config.password
+        nextCfg.nodeSpoofSni = winner.config.nodeSpoofSni
+
+        let cleanHost = nextCfg.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let resolved = NetworkDiagnostics.resolveIPAddresses(for: cleanHost)
+        let isIPv6OnlyServer = resolved.ipv4.isEmpty && !resolved.ipv6.isEmpty
+
+        let dnsList = nextCfg.dnsServer.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let finalDns = dnsList.isEmpty ? ["1.1.1.1", "8.8.8.8"] : dnsList
+        let bypassList = nextCfg.bypassDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let blockedList = nextCfg.blockedDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+
+        if nextCfg.protocolType.usesXrayCore {
+            let bootstrapIPs = resolved.ipv4.isEmpty ? resolved.ipv6 : resolved.ipv4
+            guard case .success(let newXrayJson) = XrayBridge.buildXrayConfig(
+                fromShareLink: nextCfg.rawUri,
+                socksPort: localXraySocksPort,
+                httpPort: localXrayHttpPort,
+                dnsServers: finalDns,
+                bypassLan: nextCfg.bypassLan,
+                bypassDomains: bypassList,
+                blockedDomains: blockedList,
+                enableUdp: nextCfg.enableUdp,
+                blockAds: nextCfg.blockAds,
+                routingMode: nextCfg.routingMode,
+                nodeSpoofSni: nextCfg.nodeSpoofSni,
+                autoSpoofSni: nextCfg.autoSpoofSni,
+                enableSpoofSni: nextCfg.enableSpoofSni,
+                spoofSni: nextCfg.spoofSni,
+                spoofMode: nextCfg.spoofMode,
+                verifyPeerCertByName: nextCfg.verifyPeerCertByName,
+                enableTlsFragment: nextCfg.enableTlsFragment,
+                fragmentPackets: nextCfg.fragmentPackets,
+                fragmentLength: nextCfg.fragmentLength,
+                fragmentInterval: nextCfg.fragmentInterval,
+                fragmentMaxSplit: nextCfg.fragmentMaxSplit,
+                bootstrapHost: cleanHost,
+                bootstrapIPs: bootstrapIPs,
+                isIPv6OnlyServer: isIPv6OnlyServer
+            ) else {
+                return
+            }
+
+            if xrayStarted {
+                XrayBridge.stopXray()
+                xrayStarted = false
+            }
+            if XrayBridge.runXray(xrayJson: newXrayJson) != nil {
+                return
+            }
+            xrayStarted = true
+            _ = Self.waitForLocalPort(port: localXraySocksPort, timeout: 1.5)
+        }
+
+        // Update excluded routes on TUN so new server IP bypasses utun cleanly
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        let safeMtu = max(1280, min(nextCfg.mtu, 9000))
+        settings.mtu = NSNumber(value: safeMtu)
+
+        let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
+        ipv4.includedRoutes = [NEIPv4Route.default()]
+        var excludedV4: [NEIPv4Route] = [NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0")]
+        for ip in resolved.ipv4 {
+            excludedV4.append(NEIPv4Route(destinationAddress: ip, subnetMask: "255.255.255.255"))
+        }
+        if let wifi = NetworkDiagnostics.detectWifiSubnet() {
+            excludedV4.append(NEIPv4Route(destinationAddress: wifi.networkAddress, subnetMask: wifi.netmask))
+        }
+        if nextCfg.bypassLan {
+            excludedV4.append(NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"))
+            excludedV4.append(NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"))
+            excludedV4.append(NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"))
+        }
+        ipv4.excludedRoutes = excludedV4
+        settings.ipv4Settings = ipv4
+
+        let ipv6 = NEIPv6Settings(addresses: ["fd00:198:18::1"], networkPrefixLengths: [64])
+        ipv6.includedRoutes = [NEIPv6Route.default()]
+        var excludedV6: [NEIPv6Route] = [NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128)]
+        for ip6 in resolved.ipv6 {
+            excludedV6.append(NEIPv6Route(destinationAddress: ip6, networkPrefixLength: 128))
+        }
+        ipv6.excludedRoutes = excludedV6
+        settings.ipv6Settings = ipv6
+
+        let plainDns = NEDNSSettings(servers: finalDns)
+        plainDns.matchDomains = [""]
+        settings.dnsSettings = plainDns
+
+        setTunnelNetworkSettings(settings) { [weak self] err in
+            guard let self = self, err == nil, !self.isStopping else { return }
+            let targetHost = self.xrayStarted ? "127.0.0.1" : cleanHost
+            let targetPort = self.xrayStarted ? self.localXraySocksPort : nextCfg.port
+            if self.currentTunTargetHost != targetHost || self.currentTunTargetPort != targetPort {
+                if self.tun2socksStarted {
+                    Socks5Tunnel.quit()
+                    usleep(150_000)
+                }
+                let yaml = self.buildHevSocks5Yaml(
+                    host: targetHost,
+                    port: targetPort,
+                    user: self.xrayStarted ? "" : nextCfg.username,
+                    pass: self.xrayStarted ? "" : nextCfg.password,
+                    enableUdp: self.xrayStarted ? true : nextCfg.enableUdp,
+                    mtu: safeMtu
+                )
+                self.currentTunTargetHost = targetHost
+                self.currentTunTargetPort = targetPort
+                self.tun2socksStarted = true
+                Socks5Tunnel.run(withConfig: .string(content: yaml)) { _ in }
+            }
+        }
+
+        self.activeConfig = nextCfg
+        SharedStore.saveConfig(nextCfg)
+        SharedStore.syncWidgetState(isConnected: true, config: nextCfg)
+        Self.reloadWidgets()
+
+        let msg = "🛡 Auto-Failover: Đã tự chuyển sang \(winner.name) (\(winnerMs) ms)"
+        bannerLock.lock()
+        pendingFailoverBanner = msg
+        bannerLock.unlock()
+        SharedStore.appendLog(msg)
     }
 
     /// Polls 127.0.0.1:port until Xray-core binds its local SOCKS5 listener.

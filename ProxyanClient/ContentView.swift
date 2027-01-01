@@ -2,6 +2,17 @@ import NetworkExtension
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+
+private func reloadProxyanWidgets() {
+    #if canImport(WidgetKit)
+    if #available(iOS 14.0, *) {
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+    #endif
+}
 
 // MARK: - Theme & Helpers
 
@@ -63,6 +74,10 @@ private func mergingUserRules(into target: ProxyConfigModel, from current: Proxy
     next.fragmentMaxSplit = current.fragmentMaxSplit
     next.blockedDomains = current.blockedDomains
     next.autoRefreshSubsOnLaunch = current.autoRefreshSubsOnLaunch
+    next.autoFailover = current.autoFailover
+    next.enableLanShare = current.enableLanShare
+    next.lanShareSocksPort = current.lanShareSocksPort
+    next.lanShareHttpPort = current.lanShareHttpPort
     return next
 }
 
@@ -139,6 +154,7 @@ struct ContentView: View {
     @State private var editPortText: String = "1080"
     @State private var editUser: String = ""
     @State private var editPass: String = ""
+    @State private var editNodeSpoofSni: String = ""
     @State private var editorError: String? = nil
 
     @State private var showQRScanner = false
@@ -260,6 +276,11 @@ struct ContentView: View {
             handleIncomingURL(url)
         }
         .onAppear {
+            vpn.onExternalConfigUpdated = { updatedCfg in
+                config = updatedCfg
+            }
+            SharedStore.syncWidgetState(config: config)
+            reloadProxyanWidgets()
             updater.checkForUpdates(silent: true)
             DispatchQueue.global(qos: .utility).async {
                 let ver = XrayBridge.xrayVersion()
@@ -288,6 +309,7 @@ struct ContentView: View {
                 editPortText: $editPortText,
                 editUser: $editUser,
                 editPass: $editPass,
+                editNodeSpoofSni: $editNodeSpoofSni,
                 editorError: $editorError,
                 onCancel: { showEditorSheet = false },
                 onSave: commitEditorSave
@@ -516,6 +538,8 @@ struct ContentView: View {
     private func toggleRoutingModeQuick() {
         config.routingMode = (config.routingMode == .global) ? .bypassVN : .global
         SharedStore.saveConfig(config)
+        SharedStore.syncWidgetState(config: config)
+        reloadProxyanWidgets()
         if vpn.status == .connected || vpn.status == .connecting {
             vpn.switchAndReconnect(config: config)
             vpn.infoBanner = "↻ Đang chuyển sang \(config.routingMode.shortLabel)..."
@@ -545,6 +569,8 @@ struct ContentView: View {
         let next = mergingUserRules(into: item.config, from: config)
         config = next
         SharedStore.saveConfig(config)
+        SharedStore.syncWidgetState(config: config)
+        reloadProxyanWidgets()
         if let cached = vpn.profilePings[item.id] {
             vpn.telemetry.activePingMs = cached > 0 ? cached : nil
         } else {
@@ -570,6 +596,7 @@ struct ContentView: View {
             editPortText = String(p.config.port)
             editUser = p.config.username
             editPass = p.config.password
+            editNodeSpoofSni = p.config.nodeSpoofSni
         } else {
             editingProfileId = nil
             editName = ""
@@ -579,6 +606,7 @@ struct ContentView: View {
             editPortText = "1080"
             editUser = ""
             editPass = ""
+            editNodeSpoofSni = ""
         }
         showEditorSheet = true
     }
@@ -587,21 +615,27 @@ struct ContentView: View {
         editorError = nil
         var newCfg = config
         var finalName = editName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPerNodeSni = XrayBridge.cleanDomainInput(editNodeSpoofSni)
 
         if editProto.usesXrayCore {
             let rawTrimmed = editRawUri.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawTrimmed.isEmpty else {
-                editorError = "Vui lòng dán link \(editProto.badge)"
+                editorError = "Vui lòng dán link hoặc điền thông số máy chủ \(editProto.badge)"
                 return
             }
             guard let parsed = NetworkDiagnostics.parseAnyProxyUri(rawTrimmed) else {
-                editorError = "Link \(editProto.badge) không hợp lệ. Kiểm tra định dạng link."
+                editorError = "Link \(editProto.badge) không hợp lệ. Kiểm tra Host, Port và UUID/Password."
+                return
+            }
+            if let xrayErr = XrayBridge.validateShareLink(rawTrimmed) {
+                editorError = xrayErr
                 return
             }
             newCfg.protocolType = parsed.config.protocolType
             newCfg.rawUri = parsed.config.rawUri
             newCfg.host = parsed.config.host
             newCfg.port = parsed.config.port
+            newCfg.nodeSpoofSni = cleanPerNodeSni
             if finalName.isEmpty {
                 finalName = parsed.name ?? "\(parsed.config.protocolType.badge) \(parsed.config.host):\(String(parsed.config.port))"
             }
@@ -617,6 +651,7 @@ struct ContentView: View {
             newCfg.port = port
             newCfg.username = editUser
             newCfg.password = editPass
+            newCfg.nodeSpoofSni = ""
             if finalName.isEmpty {
                 finalName = "\(editProto.badge) \(host):\(String(port))"
             }
@@ -641,6 +676,11 @@ struct ContentView: View {
         SharedStore.saveProfiles(profiles)
         config = newCfg
         SharedStore.saveConfig(config)
+        SharedStore.syncWidgetState(config: config)
+        reloadProxyanWidgets()
+        if vpn.status == .connected || vpn.status == .connecting {
+            vpn.switchAndReconnect(config: config)
+        }
         vpn.telemetry.activePingMs = nil
         vpn.profilePings.removeValue(forKey: savedProfile.id)
         showEditorSheet = false
@@ -1469,13 +1509,18 @@ private struct PowerCircleSection: View {
 
     private var activeDpiBadges: String {
         var tags: [String] = []
-        if config.enableSpoofSni && !config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+        if !config.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+            tags.append("NodeSNI:\(XrayBridge.cleanDomainInput(config.nodeSpoofSni))")
+        } else if config.enableSpoofSni && !config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
             tags.append("SNI:\(XrayBridge.cleanDomainInput(config.spoofSni))")
         } else if config.autoSpoofSni {
             tags.append("AutoSpoof")
         }
         if config.enableTlsFragment {
             tags.append("Frag:\(config.fragmentPackets)")
+        }
+        if config.autoFailover {
+            tags.append("Failover")
         }
         return tags.joined(separator: " • ")
     }
@@ -1795,6 +1840,12 @@ private struct ServerRowView: View {
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(AppTheme.textSub)
                                 .lineLimit(1)
+                            if !item.config.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Text("• SNI:\(item.config.nodeSpoofSni)")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundColor(AppTheme.emerald)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                     Spacer(minLength: 2)
@@ -2194,6 +2245,11 @@ private struct RoutingTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.blockAds) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("Tự đổi sang máy chủ dự phòng khi mất mạng (Auto-Failover)", isOn: $config.autoFailover)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2461,6 +2517,25 @@ private struct SettingsTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoRefreshSubsOnLaunch) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("Tự đổi sang máy chủ dự phòng khi server chết (Auto-Failover)", isOn: $config.autoFailover)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // iOS Home Screen Widget Info Card (v5.4)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("WIDGET MÀN HÌNH CHÍNH iOS (v5.4)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+                        Text("Nhấn giữ ngoài màn hình chính iPhone → bấm dấu (+) góc trên → tìm \"Proxyan\" để thêm Widget Nhỏ hoặc Vừa: xem trạng thái VPN, máy chủ, IP/Quốc gia, dung lượng và bấm Bật/Tắt hoặc Tự chọn nhanh nhất 1 chạm.")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2874,14 +2949,69 @@ private struct ServerEditorModal: View {
     @Binding var editPortText: String
     @Binding var editUser: String
     @Binding var editPass: String
+    @Binding var editNodeSpoofSni: String
     @Binding var editorError: String?
     let onCancel: () -> Void
     let onSave: () -> Void
+
+    @State private var showVisualFields: Bool = true
+    @State private var vFields: XrayNodeFields = XrayNodeFields()
+    @State private var vPortText: String = "443"
+    @State private var isSyncingUri: Bool = false
+
+    private let nodeSpoofPresets: [(label: String, domain: String)] = [
+        ("Theo App", ""),
+        ("Speedtest", "www.speedtest.com"),
+        ("TikTok", "m.tiktok.com"),
+        ("YouTube", "m.youtube.com"),
+        ("Zalo", "zalo.me"),
+        ("Liên Quân", "dl.kgvn.garenanow.com"),
+        ("Facebook", "m.facebook.com")
+    ]
 
     private var parsedPreview: (name: String?, config: ProxyConfigModel)? {
         let trimmed = editRawUri.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return NetworkDiagnostics.parseAnyProxyUri(trimmed)
+    }
+
+    private func loadVisualFromRawUri() {
+        guard editProto.usesXrayCore else { return }
+        if let parsed = XrayNodeInspector.parse(uri: editRawUri, fallbackProto: editProto) {
+            vFields = parsed
+            vPortText = String(parsed.port)
+            if editProto != parsed.protocolType && !editRawUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                editProto = parsed.protocolType
+            }
+            if editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !parsed.remark.isEmpty {
+                editName = parsed.remark
+            }
+        } else {
+            let def = XrayNodeInspector.defaultFields(for: editProto)
+            vFields = def
+            vPortText = String(def.port)
+        }
+    }
+
+    private func pushVisualToRawUri() {
+        guard editProto.usesXrayCore else { return }
+        vFields.protocolType = editProto
+        if let p = Int(vPortText.trimmingCharacters(in: .whitespaces)), (1...65535).contains(p) {
+            vFields.port = p
+        }
+        if let rebuilt = XrayNodeInspector.buildUri(from: vFields, customRemark: editName) {
+            isSyncingUri = true
+            editRawUri = rebuilt
+            DispatchQueue.main.async {
+                isSyncingUri = false
+            }
+        }
+    }
+
+    private func fieldLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(AppTheme.textSub)
     }
 
     var body: some View {
@@ -2890,7 +3020,7 @@ private struct ServerEditorModal: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Text(editingProfileId == nil ? "Thêm máy chủ VPN / Proxy" : "Sửa máy chủ")
+                        Text(editingProfileId == nil ? "Thêm máy chủ VPN / Proxy" : "Sửa chi tiết máy chủ")
                             .font(.headline)
                             .foregroundColor(.white)
                         Spacer()
@@ -2903,6 +3033,11 @@ private struct ServerEditorModal: View {
                         .background(AppTheme.pillDark)
                         .cornerRadius(8)
                         .foregroundColor(.white)
+                        .onChange(of: editName) { _ in
+                            if editProto.usesXrayCore && !vFields.host.isEmpty && !vFields.credential.isEmpty {
+                                pushVisualToRawUri()
+                            }
+                        }
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("GIAO THỨC")
@@ -2912,9 +3047,19 @@ private struct ServerEditorModal: View {
                             HStack(spacing: 8) {
                                 ForEach(ProxyProtocol.allCases) { p in
                                     Button(action: {
+                                        let prevXray = editProto.usesXrayCore
                                         editProto = p
                                         if p == .socks5 && editPortText == "8080" { editPortText = "1080" }
                                         if p == .http && editPortText == "1080" { editPortText = "8080" }
+                                        if p.usesXrayCore {
+                                            if !prevXray || editRawUri.trimmingCharacters(in: .whitespaces).isEmpty {
+                                                vFields = XrayNodeInspector.defaultFields(for: p)
+                                                vPortText = String(vFields.port)
+                                            } else {
+                                                vFields.protocolType = p
+                                                pushVisualToRawUri()
+                                            }
+                                        }
                                         editorError = nil
                                     }) {
                                         Text(p.badge)
@@ -2932,24 +3077,319 @@ private struct ServerEditorModal: View {
                     }
 
                     if editProto.usesXrayCore {
-                        Text("Dán link \(editProto.badge) (hỗ trợ cả link xuất từ Magic V2Ray có ?spoof= / ?fm=):")
-                            .font(.system(size: 12))
-                            .foregroundColor(AppTheme.textSub)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("LINK GỐC (\(editProto.badge))")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                Spacer()
+                                Button(action: {
+                                    if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                        editRawUri = clip
+                                        loadVisualFromRawUri()
+                                    }
+                                }) {
+                                    Text("📋 Dán link")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(AppTheme.cyanAccent)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(6)
+                                }
+                            }
 
-                        TextField("vless://, vmess://, trojan://, ss://, hy2://, wg://...", text: $editRawUri)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .padding(10)
-                            .background(AppTheme.pillDark)
-                            .cornerRadius(8)
-                            .foregroundColor(.white)
-                            .onChange(of: editRawUri) { _ in editorError = nil }
+                            TextField("vless://, vmess://, trojan://, ss://, hy2://, wg://...", text: $editRawUri)
+                                .font(.system(size: 12, design: .monospaced))
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                                .onChange(of: editRawUri) { _ in
+                                    editorError = nil
+                                    if !isSyncingUri {
+                                        loadVisualFromRawUri()
+                                    }
+                                }
 
-                        if let preview = parsedPreview {
-                            Text("✓ Nhận diện: \(preview.config.protocolType.badge) • \(preview.config.host):\(String(preview.config.port))")
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(AppTheme.emerald)
+                            if let preview = parsedPreview {
+                                Text("✓ Nhận diện: \(preview.config.protocolType.badge) • \(preview.config.host):\(String(preview.config.port))")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(AppTheme.emerald)
+                            }
                         }
+
+                        // Visual Xray Node Parameter Editor (v5.4)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button(action: { showVisualFields.toggle() }) {
+                                HStack {
+                                    Text("🛠 CHỈNH SỬA TRỰC TIẾP THÔNG SỐ NODE")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(AppTheme.emerald)
+                                    Spacer()
+                                    Image(systemName: showVisualFields ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(AppTheme.textSub)
+                                }
+                            }
+
+                            if showVisualFields {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel("MÁY CHỦ (IP / DOMAIN)")
+                                        TextField("server.example.com", text: $vFields.host)
+                                            .keyboardType(.URL)
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: vFields.host) { _ in pushVisualToRawUri() }
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel("PORT")
+                                        TextField("443", text: $vPortText)
+                                            .keyboardType(.numberPad)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .frame(width: 78)
+                                            .onChange(of: vPortText) { _ in pushVisualToRawUri() }
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    fieldLabel(
+                                        (editProto == .vless || editProto == .vmess) ? "UUID" :
+                                        (editProto == .wireguard ? "PRIVATE KEY" : "MẬT KHẨU (PASSWORD)")
+                                    )
+                                    TextField("UUID / Mật khẩu / Khóa...", text: $vFields.credential)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .autocapitalization(.none)
+                                        .disableAutocorrection(true)
+                                        .padding(9)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(8)
+                                        .foregroundColor(.white)
+                                        .onChange(of: vFields.credential) { _ in pushVisualToRawUri() }
+                                }
+
+                                if editProto == .shadowsocks || editProto == .vmess || editProto == .vless || editProto == .wireguard {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel(
+                                            editProto == .shadowsocks ? "CIPHER (aes-256-gcm, chacha20-ietf-poly1305...)" :
+                                            editProto == .vmess ? "MÃ HÓA (auto, aes-128-gcm, none)" :
+                                            editProto == .wireguard ? "SERVER PUBLIC KEY" :
+                                            "FLOW (để trống hoặc xtls-rprx-vision)"
+                                        )
+                                        TextField(editProto == .vless ? "Trống hoặc xtls-rprx-vision" : "Cipher / Key", text: $vFields.cipherOrFlow)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: vFields.cipherOrFlow) { _ in pushVisualToRawUri() }
+                                    }
+                                }
+
+                                if editProto == .vless || editProto == .vmess || editProto == .trojan {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        fieldLabel("TRANSPORT (MẠNG TRUYỀN TẢI)")
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 6) {
+                                                let nets = (editProto == .vmess)
+                                                    ? ["tcp", "ws", "grpc", "httpupgrade", "xhttp", "h2"]
+                                                    : ["tcp", "ws", "grpc", "httpupgrade", "xhttp", "http"]
+                                                ForEach(nets, id: \.self) { net in
+                                                    Button(action: {
+                                                        vFields.network = net
+                                                        pushVisualToRawUri()
+                                                    }) {
+                                                        Text(net.uppercased())
+                                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                                            .foregroundColor(.white)
+                                                            .padding(.horizontal, 9)
+                                                            .padding(.vertical, 6)
+                                                            .background(vFields.network.lowercased() == net ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                                            .cornerRadius(7)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        fieldLabel("BẢO MẬT (SECURITY)")
+                                        HStack(spacing: 6) {
+                                            let secs = (editProto == .vmess) ? ["none", "tls"] : ["none", "tls", "reality"]
+                                            ForEach(secs, id: \.self) { sec in
+                                                Button(action: {
+                                                    vFields.security = sec
+                                                    pushVisualToRawUri()
+                                                }) {
+                                                    Text(sec.uppercased())
+                                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                                        .foregroundColor(.white)
+                                                        .frame(maxWidth: .infinity)
+                                                        .frame(height: 32)
+                                                        .background(vFields.security.lowercased() == sec ? AppTheme.emerald : AppTheme.pillDark)
+                                                        .cornerRadius(7)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if vFields.network != "tcp" {
+                                        HStack(spacing: 8) {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                fieldLabel("WS / HTTP HOST")
+                                                TextField("host header", text: $vFields.wsHost)
+                                                    .autocapitalization(.none)
+                                                    .disableAutocorrection(true)
+                                                    .padding(9)
+                                                    .background(AppTheme.pillDark)
+                                                    .cornerRadius(8)
+                                                    .foregroundColor(.white)
+                                                    .onChange(of: vFields.wsHost) { _ in pushVisualToRawUri() }
+                                            }
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                fieldLabel(vFields.network == "grpc" ? "SERVICE NAME" : "PATH")
+                                                TextField(vFields.network == "grpc" ? "grpc" : "/path", text: $vFields.path)
+                                                    .autocapitalization(.none)
+                                                    .disableAutocorrection(true)
+                                                    .padding(9)
+                                                    .background(AppTheme.pillDark)
+                                                    .cornerRadius(8)
+                                                    .foregroundColor(.white)
+                                                    .onChange(of: vFields.path) { _ in pushVisualToRawUri() }
+                                            }
+                                        }
+                                    }
+                                } else if editProto == .wireguard {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel("ĐỊA CHỈ TUN NỘI BỘ (ADDRESS)")
+                                        TextField("172.16.0.2/32", text: $vFields.path)
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: vFields.path) { _ in pushVisualToRawUri() }
+                                    }
+                                }
+
+                                if editProto == .hysteria2 || ((editProto == .vless || editProto == .vmess || editProto == .trojan) && (vFields.security == "tls" || vFields.security == "reality")) {
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            fieldLabel("TLS SNI GỐC")
+                                            TextField("sni.example.com", text: $vFields.sni)
+                                                .autocapitalization(.none)
+                                                .disableAutocorrection(true)
+                                                .padding(9)
+                                                .background(AppTheme.pillDark)
+                                                .cornerRadius(8)
+                                                .foregroundColor(.white)
+                                                .onChange(of: vFields.sni) { _ in pushVisualToRawUri() }
+                                        }
+                                        if editProto != .hysteria2 {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                fieldLabel("FINGERPRINT")
+                                                TextField("chrome", text: $vFields.fingerprint)
+                                                    .autocapitalization(.none)
+                                                    .disableAutocorrection(true)
+                                                    .padding(9)
+                                                    .background(AppTheme.pillDark)
+                                                    .cornerRadius(8)
+                                                    .foregroundColor(.white)
+                                                    .frame(width: 96)
+                                                    .onChange(of: vFields.fingerprint) { _ in pushVisualToRawUri() }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (editProto == .vless || editProto == .trojan) && vFields.security == "reality" {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel("REALITY PUBLIC KEY (PBK)")
+                                        TextField("PublicKey...", text: $vFields.realityPubKey)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: vFields.realityPubKey) { _ in pushVisualToRawUri() }
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        fieldLabel("REALITY SHORT ID (SID)")
+                                        TextField("ShortId...", text: $vFields.realityShortId)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(9)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: vFields.realityShortId) { _ in pushVisualToRawUri() }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderDark, lineWidth: 1))
+                        .cornerRadius(12)
+
+                        // Per-Node Dedicated Spoof SNI / Bug Host Override (v5.4)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("🛡 SPOOF SNI / BUG HOST RIÊNG CHO NODE NÀY")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+
+                            Text("Ưu tiên cao hơn cài đặt Spoof SNI chung của app. Để trống nếu muốn dùng theo cài đặt chung.")
+                                .font(.system(size: 10))
+                                .foregroundColor(AppTheme.textSub)
+
+                            TextField("Để trống = theo App (vd: m.tiktok.com, zalo.me)", text: $editNodeSpoofSni)
+                                .keyboardType(.URL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(9)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(nodeSpoofPresets, id: \.label) { item in
+                                        let active = XrayBridge.cleanDomainInput(editNodeSpoofSni) == item.domain
+                                        Button(action: {
+                                            editNodeSpoofSni = item.domain
+                                        }) {
+                                            Text(item.label)
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 6)
+                                                .background(active ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                                .cornerRadius(7)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderDark, lineWidth: 1))
+                        .cornerRadius(12)
                     } else {
                         HStack(spacing: 10) {
                             TextField("IP / Host (vd: 192.168.43.1)", text: $editHost)
@@ -3005,6 +3445,9 @@ private struct ServerEditorModal: View {
                 }
                 .padding(18)
             }
+        }
+        .onAppear {
+            loadVisualFromRawUri()
         }
     }
 }

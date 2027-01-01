@@ -375,6 +375,7 @@ object XrayBridge {
         proxyOutbound: JSONObject,
         rawShareLink: String = "",
         fallbackHost: String = "",
+        nodeSpoofSni: String = "",
         cfg: ProxyConfigModel
     ) {
         val proto = proxyOutbound.optString("protocol", "").lowercase(Locale.US)
@@ -408,10 +409,13 @@ object XrayBridge {
 
         val realServerAddr = extractOutboundTargetAddress(proxyOutbound, fallbackHost).trim('[', ']', ' ')
 
-        // 3. Effective Spoof SNI
+        // 3. Effective Spoof SNI (Priority: Per-node Spoof -> Link ?spoof= -> Global Spoof -> Auto Spoof)
         var effectiveSpoof = ""
         var usedAutoSpoof = false
-        if (!linkSpoof.isNullOrEmpty()) {
+        val cleanPerNodeSpoof = cleanDomainInput(nodeSpoofSni)
+        if (cleanPerNodeSpoof.isNotEmpty()) {
+            effectiveSpoof = cleanPerNodeSpoof
+        } else if (!linkSpoof.isNullOrEmpty()) {
             effectiveSpoof = linkSpoof
         } else if (cfg.enableSpoofSni) {
             effectiveSpoof = cleanDomainInput(cfg.spoofSni)
@@ -602,16 +606,21 @@ object XrayBridge {
     fun buildXrayConfig(
         cfg: ProxyConfigModel,
         tunMode: Boolean = true,
-        socksPort: Int = 10808
+        socksPort: Int = 10808,
+        bootstrapHost: String? = null,
+        bootstrapIPs: List<String> = emptyList(),
+        isIPv6OnlyServer: Boolean = false
     ): Result<String> {
         val proxyOutbound = resolveProxyOutbound(cfg).getOrElse { e ->
             return Result.failure(IllegalStateException(e.localizedMessage ?: "Lỗi phân tích cấu hình"))
         }
+        val domainStrategy = if (isIPv6OnlyServer) "UseIP" else "UseIPv4"
         proxyOutbound.put("tag", "proxy")
         tuneAndApplyMagicDpi(
             proxyOutbound = proxyOutbound,
             rawShareLink = cfg.rawUri,
-            fallbackHost = cfg.host,
+            fallbackHost = bootstrapHost ?: cfg.host,
+            nodeSpoofSni = cfg.nodeSpoofSni,
             cfg = cfg
         )
 
@@ -648,12 +657,53 @@ object XrayBridge {
             }
         }
 
+        val inboundsArr = JSONArray().put(inbound)
+        val allInboundTags = JSONArray().put(inboundTag)
+        if (tunMode && cfg.enableLanShare) {
+            val lanSocksPort = cfg.lanShareSocksPort.coerceIn(1024, 65535)
+            val lanHttpPort = cfg.lanShareHttpPort.coerceIn(1024, 65535)
+            inboundsArr.put(JSONObject().apply {
+                put("tag", "lan-socks-in")
+                put("listen", "0.0.0.0")
+                put("port", lanSocksPort)
+                put("protocol", "socks")
+                put("settings", JSONObject().apply {
+                    put("auth", "noauth")
+                    put("udp", true)
+                })
+                put("sniffing", JSONObject().apply {
+                    put("enabled", true)
+                    put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    put("routeOnly", false)
+                })
+            })
+            allInboundTags.put("lan-socks-in")
+
+            if (lanHttpPort != lanSocksPort) {
+                inboundsArr.put(JSONObject().apply {
+                    put("tag", "lan-http-in")
+                    put("listen", "0.0.0.0")
+                    put("port", lanHttpPort)
+                    put("protocol", "http")
+                    put("settings", JSONObject().apply {
+                        put("allowTransparent", false)
+                    })
+                    put("sniffing", JSONObject().apply {
+                        put("enabled", true)
+                        put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                        put("routeOnly", false)
+                    })
+                })
+                allInboundTags.put("lan-http-in")
+            }
+        }
+
         val outbounds = JSONArray()
         outbounds.put(proxyOutbound)
         outbounds.put(JSONObject().apply {
             put("tag", "direct")
             put("protocol", "freedom")
-            put("settings", JSONObject().put("domainStrategy", "UseIPv4"))
+            put("settings", JSONObject().put("domainStrategy", domainStrategy))
         })
         outbounds.put(JSONObject().apply {
             put("tag", "block")
@@ -716,13 +766,13 @@ object XrayBridge {
 
         rules.put(JSONObject().apply {
             put("type", "field")
-            put("inboundTag", JSONArray().put(inboundTag))
+            put("inboundTag", deepCopyArr(allInboundTags))
             put("port", "53")
             put("outboundTag", "dns-out")
         })
         rules.put(JSONObject().apply {
             put("type", "field")
-            put("inboundTag", JSONArray().put(inboundTag))
+            put("inboundTag", deepCopyArr(allInboundTags))
             put("protocol", JSONArray().put("dns"))
             put("outboundTag", "dns-out")
         })
@@ -730,7 +780,7 @@ object XrayBridge {
         if (!cfg.enableUdp) {
             rules.put(JSONObject().apply {
                 put("type", "field")
-                put("inboundTag", JSONArray().put(inboundTag))
+                put("inboundTag", deepCopyArr(allInboundTags))
                 put("network", "udp")
                 put("outboundTag", "block")
             })
@@ -738,8 +788,12 @@ object XrayBridge {
 
         val dns = JSONObject().apply {
             put("servers", toJsonArray(buildRemoteDohServers(cfg.dnsServer)))
-            put("queryStrategy", "UseIPv4")
+            put("queryStrategy", domainStrategy)
             put("enableParallelQuery", true)
+            val cleanBootHost = bootstrapHost?.trim()?.trim('[', ']') ?: ""
+            if (cleanBootHost.isNotEmpty() && bootstrapIPs.isNotEmpty() && !NetworkDiagnostics.isRawIPAddress(cleanBootHost)) {
+                put("hosts", JSONObject().put(cleanBootHost, toJsonArray(bootstrapIPs)))
+            }
         }
 
         val fullConfig = JSONObject().apply {
@@ -752,7 +806,7 @@ object XrayBridge {
                 put("bufferSize", 4)
             })))
             put("dns", dns)
-            put("inbounds", JSONArray().put(inbound))
+            put("inbounds", inboundsArr)
             put("outbounds", outbounds)
             put("routing", JSONObject().apply {
                 put("domainStrategy", "AsIs")
@@ -797,6 +851,7 @@ object XrayBridge {
                 proxyOutbound = ob,
                 rawShareLink = link,
                 fallbackHost = itemCfg.host,
+                nodeSpoofSni = itemCfg.nodeSpoofSni,
                 cfg = globalCfg
             )
             val pingCfg = JSONObject().apply {

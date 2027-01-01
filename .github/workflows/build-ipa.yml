@@ -63,24 +63,29 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/ProxyanClient.app"
           APPEX_PATH="$APP_PATH/PlugIns/PacketTunnel.appex"
+          WIDGET_PATH="$APP_PATH/PlugIns/ProxyanWidget.appex"
 
-          if [ ! -d "$APP_PATH" ] || [ ! -d "$APPEX_PATH" ]; then
-            echo "ERROR: App or PacketTunnel.appex not found!"
+          if [ ! -d "$APP_PATH" ] || [ ! -d "$APPEX_PATH" ] || [ ! -d "$WIDGET_PATH" ]; then
+            echo "ERROR: App, PacketTunnel.appex, or ProxyanWidget.appex not found!"
+            ls -la "$APP_PATH/PlugIns" || true
             exit 1
           fi
 
-          # Verify NSExtension survived in PacketTunnel.appex/Info.plist
+          # Verify NSExtension survived in PacketTunnel.appex & ProxyanWidget.appex Info.plists
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX_PATH/Info.plist" | grep -qF "com.apple.networkextension.packet-tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$APPEX_PATH/Info.plist" | grep -qF "PacketTunnelProvider"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$WIDGET_PATH/Info.plist" | grep -qF "com.apple.widgetkit-extension"
 
           # Normalize line endings on entitlements files
           tr -d '\r' < PacketTunnel/PacketTunnel.entitlements > /tmp/PacketTunnel.entitlements
+          tr -d '\r' < ProxyanWidget/ProxyanWidget.entitlements > /tmp/ProxyanWidget.entitlements
           tr -d '\r' < ProxyanClient/ProxyanClient.entitlements > /tmp/ProxyanClient.entitlements
           plutil -lint /tmp/PacketTunnel.entitlements
+          plutil -lint /tmp/ProxyanWidget.entitlements
           plutil -lint /tmp/ProxyanClient.entitlements
 
           # Sign any embedded frameworks/dylibs first
-          for FW_DIR in "$APPEX_PATH/Frameworks" "$APP_PATH/Frameworks"; do
+          for FW_DIR in "$APPEX_PATH/Frameworks" "$WIDGET_PATH/Frameworks" "$APP_PATH/Frameworks"; do
             if [ -d "$FW_DIR" ]; then
               find "$FW_DIR" -name "*.dylib" -maxdepth 1 | while read -r dylib; do
                 /usr/bin/codesign --force --sign - --timestamp=none "$dylib"
@@ -101,6 +106,18 @@ jobs:
           APPEX_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APPEX_PATH" 2>/dev/null)
           for req in "TROLLTROLL.com.proxyan.client.PacketTunnel" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
             echo "$APPEX_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in PacketTunnel!" >&2; exit 1; }
+          done
+
+          # 1b. Sign ProxyanWidget.appex with XML + DER entitlements
+          /usr/bin/codesign --force --sign - \
+            --entitlements /tmp/ProxyanWidget.entitlements \
+            --timestamp=none \
+            --generate-entitlement-der \
+            "$WIDGET_PATH"
+
+          WIDGET_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$WIDGET_PATH" 2>/dev/null)
+          for req in "TROLLTROLL.com.proxyan.client.ProxyanWidget" "TROLLTROLL" "group.com.proxyan.client"; do
+            echo "$WIDGET_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in ProxyanWidget!" >&2; exit 1; }
           done
 
           # 2. Sign ProxyanClient.app container bundle with XML + DER entitlements
@@ -217,24 +234,23 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.3
-          name: "Proxyan Client v5.3 — 1 link cho cả iOS (TrollStore) & Android (APK)"
+          tag_name: v5.4
+          name: "Proxyan Client v5.4 — 1 link cho cả iOS (TrollStore + Widget) & Android (APK + Hotspot Share)"
           body: |
-            Bản phát hành hợp nhất **v5.3** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v5.4** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
-            - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore)
+            - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android: `ProxyanClient-Android.apk` (arm64-v8a + armeabi-v7a, Android 7.0+)
 
-            **Tính năng đầy đủ trên cả 2 nền tảng:**
-            - Xray-core: VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / WireGuard + SOCKS5 / HTTP
-            - Định tuyến Toàn cục / Bỏ qua VN (Web .vn, ngân hàng VN, Zalo, VNeID, MoMo đi trực tiếp)
-            - Magic V2Ray: Spoof SNI (Tự động & Tùy chỉnh kèm preset) + Phân mảnh chống DPI FinalMask TCP Fragment (Magic Chuẩn / Cắt sâu SNI / Nhẹ) cả ở Cài đặt lẫn Quy tắc
-            - Nhập Clash YAML & Subscription V2Ray/Base64, tự làm mới ngầm mỗi 12 giờ, hiển thị hạn mức gói
-            - Quét QR Camera/ảnh, dán link, ghim máy chủ, dọn node chết, tự chọn node nhanh nhất, đo ping từng node / tất cả
-            - Đo tốc độ mạng (Speedtest), kiểm tra chặn Google/YouTube/TikTok/ChatGPT/Telegram, IP công khai
-            - Chặn quảng cáo + chặn cập nhật iOS/Android, DNS DoH, MTU, UDP, bỏ qua LAN, tự kết nối lại sau khởi động
-            - Sao lưu/khôi phục JSON (file & clipboard), phím tắt URL scheme `proxyan://`, tự kiểm tra cập nhật bản mới
+            **Điểm mới nổi bật trên v5.4:**
+            - **Trạm phát VPN qua Hotspot / Wi-Fi LAN trên Android (2 trong 1)**: Bật 1 chạm mở cổng SOCKS5 (`:1080`) & HTTP (`:8080`) ngay trong Xray kèm mã QR để iPhone/Laptop quét xài chung đường truyền VPN + Spoof SNI + Fragment
+            - **Quick Settings Tile, Tốc độ trực tiếp trên Notification & Tắt tối ưu Pin 1 chạm** trên Android
+            - **iOS Home Screen Widget (Nhỏ & Vừa)**: Xem trạng thái VPN, máy chủ, IP/Quốc gia, tổng dung lượng và bấm Bật/Tắt hoặc Chọn node nhanh nhất ngay từ màn hình chính iPhone
+            - **Visual Node Editor & Spoof SNI riêng từng máy chủ**: Sửa trực tiếp Host/IP, Port, UUID/Password, Transport, TLS/Reality, SNI, WS Host/Path đồng bộ 2 chiều với link gốc; gắn Bug Host / Spoof SNI riêng cho từng node
+            - **Real Ping (HTTP 204) cho cả 8 giao thức**: Đo thông mạng thực tế xuyên qua cả SOCKS5 (có xác thực) & HTTP bên cạnh VLESS/VMess/Trojan/SS/HY2/WG
+            - **Auto-Failover Watchdog chạy ngầm**: Tự động chuyển sang máy chủ sống nhanh nhất (ưu tiên node đã Ghim ⭐) khi máy chủ hiện tại mất kết nối
+            - **Chuyển mạng Wi-Fi ↔ 4G mượt + DNS Bootstrap** trên cả Android và iOS
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

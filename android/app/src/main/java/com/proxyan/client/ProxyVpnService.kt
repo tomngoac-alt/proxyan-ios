@@ -8,17 +8,25 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.net.TrafficStats
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.net.HttpURLConnection
 import java.net.Socket
+import java.net.URL
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class VpnStatus { DISCONNECTED, CONNECTING, CONNECTED, DISCONNECTING, ERROR }
 
@@ -34,6 +42,8 @@ object VpnManager {
     @Volatile var connectedAtMs: Long = 0L
     @Volatile var sessionUp: Long = 0L
     @Volatile var sessionDown: Long = 0L
+    @Volatile var speedUp: Long = 0L
+    @Volatile var speedDown: Long = 0L
 
     fun addListener(listener: () -> Unit) {
         listeners.add(listener)
@@ -87,18 +97,34 @@ class ProxyVpnService : VpnService() {
             } else {
                 VpnManager.status = VpnStatus.DISCONNECTED
                 VpnManager.activeConfigSnapshot = null
+                VpnManager.speedUp = 0L
+                VpnManager.speedDown = 0L
                 VpnManager.notifyChanged()
+                ProxyQuickTileService.requestSync(context)
             }
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val bgExec = Executors.newCachedThreadPool()
+
     @Volatile private var tunInterface: ParcelFileDescriptor? = null
     @Volatile private var generation: Int = 0
     @Volatile private var connectedGeneration: Int = -1
     private var telemetryRunnable: Runnable? = null
+    private var telemetryTick: Int = 0
     private var prevTx: Long = -1L
     private var prevRx: Long = -1L
+
+    // Seamless Wi-Fi <-> 4G Network Handover state (v5.4)
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var lastPhysicalNetKey: String = ""
+    private var pendingHandoverReset: Runnable? = null
+
+    // Background Auto-Failover Watchdog state (v5.4)
+    private var failoverRunnable: Runnable? = null
+    @Volatile private var failoverStrikes: Int = 0
+    private val failoverBusy = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -115,16 +141,21 @@ class ProxyVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        startForegroundCompat(buildNotification("Đang kết nối VPN..."))
+        startForegroundCompat(buildNotification("Proxyan Client", "Đang kết nối VPN..."))
         VpnManager.status = VpnStatus.CONNECTING
         VpnManager.lastError = null
+        VpnManager.speedUp = 0L
+        VpnManager.speedDown = 0L
         VpnManager.notifyChanged()
+        ProxyQuickTileService.requestSync(this)
 
         val myGen = ++generation
         stopTelemetry()
-        Thread {
+        stopFailoverWatchdog()
+        unregisterHandoverCallback()
+        bgExec.execute {
             startVpnWorker(myGen)
-        }.start()
+        }
         return START_STICKY
     }
 
@@ -137,7 +168,18 @@ class ProxyVpnService : VpnService() {
             val cfg = SharedStore.loadConfig()
             SharedStore.appendLog("Đang khởi động ${cfg.protocolType.badge} ${cfg.host}:${cfg.port}")
 
-            val xrayJson = XrayBridge.buildXrayConfig(cfg, tunMode = true).getOrElse { e ->
+            // 1. Pre-resolve server IPs (DNS Bootstrap) BEFORE bringing up TUN interface so domain servers never loop
+            val resolved = NetworkDiagnostics.resolveIPAddresses(cfg.host)
+            val bootstrapIPs = if (resolved.first.isNotEmpty()) resolved.first else resolved.second
+            val isIPv6Only = resolved.first.isEmpty() && resolved.second.isNotEmpty()
+
+            val xrayJson = XrayBridge.buildXrayConfig(
+                cfg = cfg,
+                tunMode = true,
+                bootstrapHost = cfg.host,
+                bootstrapIPs = bootstrapIPs,
+                isIPv6OnlyServer = isIPv6Only
+            ).getOrElse { e ->
                 failVpn(myGen, e.localizedMessage ?: "Lỗi tạo cấu hình Xray")
                 return
             }
@@ -148,10 +190,23 @@ class ProxyVpnService : VpnService() {
                 .setMtu(cfg.mtu.coerceIn(1280, 9000))
                 .addAddress("10.10.10.2", 30)
                 .addAddress("fd00::1", 126)
-                .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
                 .addDnsServer("1.1.1.1")
                 .addDnsServer("8.8.8.8")
+
+            // Exclude private LAN & Hotspot tethering subnets from TUN when bypassLan or Hotspot LAN Share is on
+            if (cfg.bypassLan || cfg.enableLanShare) {
+                try {
+                    for ((routeIp, prefix) in NetworkDiagnostics.computePublicIpv4RoutesExcludingLan()) {
+                        builder.addRoute(routeIp, prefix)
+                    }
+                } catch (_: Throwable) {
+                    builder.addRoute("0.0.0.0", 0)
+                }
+            } else {
+                builder.addRoute("0.0.0.0", 0)
+            }
+
             if (Build.VERSION.SDK_INT >= 29) {
                 try { builder.setMetered(false) } catch (_: Throwable) {}
             }
@@ -164,12 +219,15 @@ class ProxyVpnService : VpnService() {
             XrayBridge.setTunFd(pfd.fd)
 
             val spoofTag = when {
+                cfg.nodeSpoofSni.trim().isNotEmpty() -> "+NodeSNI:${cfg.nodeSpoofSni.trim()}"
                 cfg.enableSpoofSni && cfg.spoofSni.trim().isNotEmpty() -> "+Spoof:${cfg.spoofSni.trim()}"
                 cfg.autoSpoofSni -> "+AutoSpoof"
                 else -> ""
             }
             val fragTag = if (cfg.enableTlsFragment) "+Frag(${cfg.fragmentPackets}:${cfg.fragmentLength})" else ""
-            SharedStore.appendLog("Cấu hình TUN/Xray ${listOf(spoofTag, fragTag).filter { it.isNotEmpty() }.joinToString(" ")}")
+            val shareTag = if (cfg.enableLanShare) "+Hotspot(S5:${cfg.lanShareSocksPort}/HTTP:${cfg.lanShareHttpPort})" else ""
+            val extraTags = listOf(spoofTag, fragTag, shareTag).filter { it.isNotEmpty() }.joinToString(" ")
+            SharedStore.appendLog("Cấu hình TUN/Xray $extraTags (v4:${resolved.first.size}, v6:${resolved.second.size})")
 
             if (myGen != generation) {
                 closeTun()
@@ -196,28 +254,44 @@ class ProxyVpnService : VpnService() {
                 VpnManager.connectedAtMs = System.currentTimeMillis()
                 VpnManager.sessionUp = 0L
                 VpnManager.sessionDown = 0L
+                VpnManager.speedUp = 0L
+                VpnManager.speedDown = 0L
                 prevTx = -1L
                 prevRx = -1L
-                updateNotification("Đã kết nối • ${cfg.host}:${cfg.port}")
+                val title = buildNotifTitle(cfg)
+                updateNotification(title, "Đã kết nối • ↑ 0 B/s  ↓ 0 B/s")
                 SharedStore.appendLog("✓ Đã kết nối ${cfg.protocolType.badge} ${cfg.host}:${cfg.port}")
                 VpnManager.notifyChanged()
+                ProxyQuickTileService.requestSync(this)
+                registerHandoverCallback()
                 startTelemetry()
+                startFailoverWatchdog()
             }
         } catch (t: Throwable) {
             failVpn(myGen, t.localizedMessage ?: "Lỗi không xác định khi kết nối VPN")
         }
     }
 
+    private fun buildNotifTitle(cfg: ProxyConfigModel): String {
+        val shareSuffix = if (cfg.enableLanShare) " • Hotspot :${cfg.lanShareSocksPort}" else ""
+        return "Proxyan • ${cfg.protocolType.badge} ${cfg.host}:${cfg.port}$shareSuffix"
+    }
+
     private fun failVpn(myGen: Int, message: String) {
         if (myGen != generation) return
         handler.post {
             if (myGen != generation) return@post
+            unregisterHandoverCallback()
+            stopFailoverWatchdog()
             VpnManager.status = VpnStatus.ERROR
             VpnManager.lastError = message
             VpnManager.lastDisconnectReason = message
             VpnManager.activeConfigSnapshot = null
+            VpnManager.speedUp = 0L
+            VpnManager.speedDown = 0L
             SharedStore.appendLog("✗ Lỗi VPN: $message")
             VpnManager.notifyChanged()
+            ProxyQuickTileService.requestSync(this)
             try { stopForeground(true) } catch (_: Throwable) {}
             stopSelf()
         }
@@ -227,6 +301,8 @@ class ProxyVpnService : VpnService() {
         generation++
         connectedGeneration = -1
         stopTelemetry()
+        stopFailoverWatchdog()
+        unregisterHandoverCallback()
         try { XrayBridge.stopXray() } catch (_: Throwable) {}
         closeTun()
         if (reason != null) {
@@ -237,7 +313,10 @@ class ProxyVpnService : VpnService() {
             VpnManager.status = VpnStatus.DISCONNECTED
         }
         VpnManager.activeConfigSnapshot = null
+        VpnManager.speedUp = 0L
+        VpnManager.speedDown = 0L
         VpnManager.notifyChanged()
+        ProxyQuickTileService.requestSync(this)
         try { stopForeground(true) } catch (_: Throwable) {}
         stopSelf()
     }
@@ -256,28 +335,287 @@ class ProxyVpnService : VpnService() {
     override fun onDestroy() {
         generation++
         stopTelemetry()
+        stopFailoverWatchdog()
+        unregisterHandoverCallback()
         try { XrayBridge.stopXray() } catch (_: Throwable) {}
         closeTun()
         if (activeInstance === this) activeInstance = null
         if (VpnManager.status == VpnStatus.CONNECTED || VpnManager.status == VpnStatus.CONNECTING) {
             VpnManager.status = VpnStatus.DISCONNECTED
             VpnManager.activeConfigSnapshot = null
+            VpnManager.speedUp = 0L
+            VpnManager.speedDown = 0L
             VpnManager.notifyChanged()
+            ProxyQuickTileService.requestSync(this)
         }
+        try { bgExec.shutdownNow() } catch (_: Throwable) {}
         super.onDestroy()
     }
 
-    private fun startTelemetry() {
-        stopTelemetry()
+    // MARK: - Seamless Wi-Fi <-> 4G Network Handover (v5.4)
+
+    private fun registerHandoverCallback() {
+        unregisterHandoverCallback()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        lastPhysicalNetKey = currentPhysicalNetworkSummary(cm)
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handlePhysicalNetworkChange(cm, network)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                handlePhysicalNetworkChange(cm, network)
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun handlePhysicalNetworkChange(cm: ConnectivityManager, network: Network) {
+        if (VpnManager.status != VpnStatus.CONNECTED) return
+        val caps = try { cm.getNetworkCapabilities(network) } catch (_: Throwable) { null } ?: return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+
+        try {
+            setUnderlyingNetworks(arrayOf(network))
+        } catch (_: Throwable) {
+        }
+
+        val transport = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "4G/5G"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> "Mạng mới"
+        }
+        val netKey = "${network.networkHandle}:$transport"
+        val prev = lastPhysicalNetKey
+        if (netKey == prev) return
+        lastPhysicalNetKey = netKey
+        if (prev.isEmpty()) return
+
+        handler.post {
+            pendingHandoverReset?.let { handler.removeCallbacks(it) }
+            val r = Runnable {
+                if (VpnManager.status != VpnStatus.CONNECTED) return@Runnable
+                bgExec.execute {
+                    try {
+                        XrayBridge.resetConnections()
+                        SharedStore.appendLog("Đổi mạng ($transport) → Đã tự làm mới kết nối chống treo")
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            pendingHandoverReset = r
+            handler.postDelayed(r, 700L)
+        }
+    }
+
+    private fun currentPhysicalNetworkSummary(cm: ConnectivityManager): String {
+        return try {
+            for (n in cm.allNetworks) {
+                val c = cm.getNetworkCapabilities(n) ?: continue
+                if (!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                val t = when {
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "4G/5G"
+                    c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                    else -> "Other"
+                }
+                return "${n.networkHandle}:$t"
+            }
+            ""
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun hasPhysicalInternet(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        return currentPhysicalNetworkSummary(cm).isNotEmpty()
+    }
+
+    private fun unregisterHandoverCallback() {
+        pendingHandoverReset?.let { handler.removeCallbacks(it) }
+        pendingHandoverReset = null
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // MARK: - Background Auto-Failover Watchdog (v5.4)
+
+    private fun startFailoverWatchdog() {
+        stopFailoverWatchdog()
+        val snap = VpnManager.activeConfigSnapshot ?: return
+        if (!snap.autoFailover) return
+        failoverStrikes = 0
+        failoverBusy.set(false)
         val r = object : Runnable {
             override fun run() {
                 if (VpnManager.status != VpnStatus.CONNECTED) return
+                val curCfg = VpnManager.activeConfigSnapshot
+                if (curCfg == null || !curCfg.autoFailover) return
+                if (failoverBusy.compareAndSet(false, true)) {
+                    bgExec.execute {
+                        try {
+                            checkTunnelAndFailoverIfDead(curCfg)
+                        } finally {
+                            failoverBusy.set(false)
+                        }
+                    }
+                }
+                handler.postDelayed(this, 25_000L)
+            }
+        }
+        failoverRunnable = r
+        handler.postDelayed(r, 25_000L)
+    }
+
+    private fun stopFailoverWatchdog() {
+        failoverRunnable?.let { handler.removeCallbacks(it) }
+        failoverRunnable = null
+        failoverStrikes = 0
+        failoverBusy.set(false)
+    }
+
+    private fun probeThroughActiveTunnel(urlStr: String, timeoutMs: Int = 4000): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "Proxyan-Android/5.4")
+                setRequestProperty("Cache-Control", "no-cache")
+            }
+            conn.responseCode in 200..399
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun isTunnelAlive(): Boolean {
+        if (probeThroughActiveTunnel("https://www.gstatic.com/generate_204", 3800)) return true
+        return probeThroughActiveTunnel("http://cp.cloudflare.com/generate_204", 3500)
+    }
+
+    private fun isSameNode(a: ProxyConfigModel, b: ProxyConfigModel): Boolean {
+        if (a.protocolType != b.protocolType) return false
+        if (a.protocolType.usesXrayCore && a.rawUri.isNotEmpty() && b.rawUri.isNotEmpty()) {
+            return a.rawUri == b.rawUri
+        }
+        return a.host == b.host && a.port == b.port
+    }
+
+    private fun checkTunnelAndFailoverIfDead(curCfg: ProxyConfigModel) {
+        if (VpnManager.status != VpnStatus.CONNECTED) return
+        if (!hasPhysicalInternet()) {
+            failoverStrikes = 0
+            return
+        }
+        if (isTunnelAlive()) {
+            failoverStrikes = 0
+            return
+        }
+        failoverStrikes++
+        if (failoverStrikes < 3) return
+
+        try { Thread.sleep(1500L) } catch (_: Throwable) {}
+        if (VpnManager.status != VpnStatus.CONNECTED || isTunnelAlive()) {
+            failoverStrikes = 0
+            return
+        }
+        failoverStrikes = 0
+
+        val all = SharedStore.loadProfiles()
+        val others = all.filter { !isSameNode(it.config, curCfg) }
+        if (others.isEmpty()) return
+        val ordered = others.filter { it.isPinned } + others.filter { !it.isPinned }
+        val candidates = ordered.take(8)
+
+        var winner: SavedProxyProfile? = null
+        var winnerMs = Int.MAX_VALUE
+
+        val xrayCands = candidates.filter { it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty() }
+        val directCands = candidates.filter { !(it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty()) }
+
+        if (xrayCands.isNotEmpty()) {
+            val map = XrayBridge.pingBatch(xrayCands.map { it.id to it.config }, curCfg, timeoutSec = 4)
+            for (item in xrayCands) {
+                val ms = map[item.id]
+                if (ms != null && ms in 1 until winnerMs) {
+                    winner = item
+                    winnerMs = ms
+                }
+            }
+        }
+        for (item in directCands) {
+            val ms = NetworkChecker.probeHttp204ViaProxySync(item.config, timeoutMs = 3000, protect = true)
+            if (ms != null && ms in 1 until winnerMs) {
+                winner = item
+                winnerMs = ms
+            }
+        }
+
+        val chosen = winner
+        if (chosen == null) {
+            SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa có node dự phòng nào sống.")
+            return
+        }
+
+        val nextCfg = curCfg.copyConfig().apply {
+            protocolType = chosen.config.protocolType
+            rawUri = chosen.config.rawUri
+            host = chosen.config.host
+            port = chosen.config.port
+            username = chosen.config.username
+            password = chosen.config.password
+            nodeSpoofSni = chosen.config.nodeSpoofSni
+        }
+        SharedStore.saveConfig(nextCfg)
+        val msg = "🛡 Auto-Failover: Đã tự chuyển sang ${chosen.name} ($winnerMs ms)"
+        SharedStore.appendLog(msg)
+        VpnManager.infoBanner = msg
+        handler.post {
+            if (VpnManager.status == VpnStatus.CONNECTED) {
+                start(this@ProxyVpnService, restart = true)
+            }
+        }
+    }
+
+    // MARK: - Telemetry & Live Speed Notification (v5.4)
+
+    private fun startTelemetry() {
+        stopTelemetry()
+        telemetryTick = 0
+        val r = object : Runnable {
+            override fun run() {
+                if (VpnManager.status != VpnStatus.CONNECTED) return
+                telemetryTick++
                 val uid = Process.myUid()
                 val tx = TrafficStats.getUidTxBytes(uid)
                 val rx = TrafficStats.getUidRxBytes(uid)
+                var du = 0L
+                var dd = 0L
                 if (prevTx >= 0 && tx >= prevTx && rx >= prevRx) {
-                    val du = tx - prevTx
-                    val dd = rx - prevRx
+                    du = tx - prevTx
+                    dd = rx - prevRx
                     if (du > 0 || dd > 0) {
                         VpnManager.sessionUp += du
                         VpnManager.sessionDown += dd
@@ -286,6 +624,17 @@ class ProxyVpnService : VpnService() {
                 }
                 prevTx = tx
                 prevRx = rx
+                VpnManager.speedUp = du
+                VpnManager.speedDown = dd
+                if (telemetryTick % 2 == 0) {
+                    val cfg = VpnManager.activeConfigSnapshot
+                    if (cfg != null) {
+                        val title = buildNotifTitle(cfg)
+                        val sessionTotal = SharedStore.formatBytes(VpnManager.sessionUp + VpnManager.sessionDown)
+                        val body = "↑ ${SharedStore.formatBytes(du)}/s  ↓ ${SharedStore.formatBytes(dd)}/s • Phiên: $sessionTotal"
+                        updateNotification(title, body)
+                    }
+                }
                 VpnManager.notifyChanged()
                 handler.postDelayed(this, 1000L)
             }
@@ -297,6 +646,8 @@ class ProxyVpnService : VpnService() {
     private fun stopTelemetry() {
         telemetryRunnable?.let { handler.removeCallbacks(it) }
         telemetryRunnable = null
+        VpnManager.speedUp = 0L
+        VpnManager.speedDown = 0L
     }
 
     private fun createNotificationChannel() {
@@ -304,7 +655,7 @@ class ProxyVpnService : VpnService() {
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (mgr.getNotificationChannel(NOTIF_CHANNEL) == null) {
                 val ch = NotificationChannel(NOTIF_CHANNEL, "Proxyan VPN", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Trạng thái kết nối VPN Proxyan"
+                    description = "Trạng thái & tốc độ kết nối VPN Proxyan"
                     setShowBadge(false)
                 }
                 mgr.createNotificationChannel(ch)
@@ -312,7 +663,7 @@ class ProxyVpnService : VpnService() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(title: String, text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -321,19 +672,21 @@ class ProxyVpnService : VpnService() {
         val stopPending = PendingIntent.getService(this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, NOTIF_CHANNEL)
             .setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle("Proxyan Client")
+            .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openPending)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, "Ngắt kết nối", stopPending)
             .build()
     }
 
-    private fun updateNotification(text: String) {
+    private fun updateNotification(title: String, text: String) {
         try {
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            mgr.notify(NOTIF_ID, buildNotification(text))
+            mgr.notify(NOTIF_ID, buildNotification(title, text))
         } catch (_: Throwable) {
         }
     }

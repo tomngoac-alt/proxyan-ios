@@ -98,7 +98,7 @@ final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
         let newSession = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.2", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.4", forHTTPHeaderField: "User-Agent")
 
         let dataTask = newSession.dataTask(with: req)
 
@@ -262,6 +262,32 @@ enum NetworkChecker {
         }
     }
 
+    /// Measures real end-to-end HTTP 204 latency (ms) through a SOCKS5 or HTTP proxy (verifying auth, DNS & Internet reachability).
+    static func measureRealProxyPing(
+        config: ProxyConfigModel,
+        timeoutMs: Int = 3500,
+        completion: @escaping (Int?) -> Void
+    ) {
+        let host = config.host
+        let port = config.port
+        let isHttp = (config.protocolType == .http)
+        let user = config.username
+        let pass = config.password
+        pingQueue.async {
+            let ms = NetworkDiagnostics.probeHttp204ViaProxy(
+                proxyHost: host,
+                proxyPort: port,
+                isHttpProxy: isHttp,
+                username: user,
+                password: pass,
+                timeoutMs: timeoutMs
+            )
+            DispatchQueue.main.async {
+                completion(ms)
+            }
+        }
+    }
+
     /// Tests unlock status & HTTPS latency to popular international services through the current connection.
     static func checkPopularServices(completion: @escaping ([ServiceCheckItem]) -> Void) {
         let targets: [(id: String, name: String, url: String)] = [
@@ -364,7 +390,7 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.2", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.4", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,

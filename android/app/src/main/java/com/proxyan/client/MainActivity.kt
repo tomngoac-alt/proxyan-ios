@@ -1,20 +1,27 @@
 package com.proxyan.client
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.StatusBarManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -70,7 +77,7 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "5.3"
+    var currentVersion = "5.4"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""
@@ -144,6 +151,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val vpnListener: () -> Unit = {
+        val diskCfg = SharedStore.loadConfig()
+        if (diskCfg != config) {
+            config = diskCfg
+        }
         val cur = VpnManager.status
         if (cur != lastVpnStatus) {
             val prev = lastVpnStatus
@@ -191,6 +202,17 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val diskCfg = SharedStore.loadConfig()
+        if (diskCfg != config) {
+            config = diskCfg
+            rebuildCurrentTab()
+        } else {
+            refreshLiveLabels()
+        }
     }
 
     override fun onDestroy() {
@@ -381,7 +403,89 @@ class MainActivity : AppCompatActivity() {
 
     fun saveConfigAndRefresh() {
         SharedStore.saveConfig(config)
+        ProxyQuickTileService.requestSync(this)
         refreshLiveLabels()
+    }
+
+    @SuppressLint("BatteryLife")
+    fun requestIgnoreBatteryOptimizations() {
+        try {
+            if (Build.VERSION.SDK_INT >= 23 && !NetworkDiagnostics.isIgnoringBatteryOptimizations(this)) {
+                val intent = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            } else {
+                toast("✓ Proxyan đã được miễn tối ưu hóa Pin")
+            }
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (t: Throwable) {
+                toast("Không mở được cài đặt Pin: ${t.localizedMessage}")
+            }
+        }
+    }
+
+    fun requestAddQuickSettingsTile() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                val sbm = getSystemService(StatusBarManager::class.java)
+                val cn = ComponentName(this, ProxyQuickTileService::class.java)
+                val icon = Icon.createWithResource(this, R.drawable.ic_notif)
+                sbm?.requestAddTileService(cn, "Proxyan VPN", icon, ContextCompat.getMainExecutor(this)) { res ->
+                    val msg = when (res) {
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "✓ Đã thêm ô Proxyan VPN vào Thanh trạng thái!"
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "✓ Ô Proxyan VPN đã có sẵn trên Thanh trạng thái"
+                        else -> "Kéo thanh thông báo xuống → bấm Sửa (✏️) để kéo ô Proxyan VPN ra ngoài"
+                    }
+                    toast(msg)
+                }
+                return
+            } catch (_: Throwable) {
+            }
+        }
+        toast("Kéo thanh thông báo xuống → bấm Sửa (✏️) → kéo ô \"Proxyan VPN\" vào khay bật nhanh!")
+    }
+
+    fun showHotspotShareQrDialog(ip: String, isHttp: Boolean = false) {
+        val port = if (isHttp) config.lanShareHttpPort else config.lanShareSocksPort
+        val scheme = if (isHttp) "http" else "socks5"
+        val label = if (isHttp) "Proxyan-HTTP" else "Proxyan-Hotspot"
+        val link = "$scheme://$ip:$port#$label"
+        val bmp = QrHelper.generateQrBitmap(link, 720)
+        if (bmp == null) {
+            toast("Không tạo được mã QR")
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(Ui.dp(this@MainActivity, 18), Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 18), Ui.dp(this@MainActivity, 8))
+        }
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 230), Ui.dp(this@MainActivity, 230))
+        }
+        box.addView(iv)
+        box.addView(Ui.text(this, "Mở Proxyan trên iPhone / máy khác → Quét mã QR này để xài chung VPN qua Hotspot/Wi-Fi:", 11f, AppColors.TEXT_SUB).apply {
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, Ui.dp(this@MainActivity, 4))
+        })
+        box.addView(Ui.text(this, link, 11f, AppColors.EMERALD, bold = true, mono = true))
+        val row = Ui.hRow(this).apply { setPadding(0, Ui.dp(this@MainActivity, 10), 0, 0) }
+        Ui.addRowItem(row, Ui.actionButton(this, "📤 Chia sẻ QR", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
+            QrHelper.shareQrBitmap(this, bmp, label)
+        }, 1f)
+        Ui.addRowItem(row, Ui.actionButton(this, "📋 Copy link", AppColors.BLUE, heightDp = 36, textSizeSp = 12f) {
+            copyToClipboard("Proxyan Hotspot", link, "✓ Đã copy $link")
+        }, 0.85f, 8)
+        box.addView(row)
+        AlertDialog.Builder(this)
+            .setTitle("📡 Chia sẻ VPN (${scheme.uppercase(Locale.US)} :$port)")
+            .setView(box)
+            .setNegativeButton("Đóng", null)
+            .show()
     }
 
     // MARK: - Profile merge / selection / ping
@@ -408,6 +512,10 @@ class MainActivity : AppCompatActivity() {
         next.fragmentMaxSplit = from.fragmentMaxSplit
         next.blockedDomains = from.blockedDomains
         next.autoRefreshSubsOnLaunch = from.autoRefreshSubsOnLaunch
+        next.autoFailover = from.autoFailover
+        next.enableLanShare = from.enableLanShare
+        next.lanShareSocksPort = from.lanShareSocksPort
+        next.lanShareHttpPort = from.lanShareHttpPort
         return next
     }
 
@@ -428,10 +536,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun isProfileSelected(item: SavedProxyProfile): Boolean {
-        return item.config.protocolType == config.protocolType &&
-            item.config.rawUri == config.rawUri &&
-            item.config.host == config.host &&
-            item.config.port == config.port
+        if (item.config.protocolType != config.protocolType) return false
+        if (item.config.protocolType.usesXrayCore && item.config.rawUri.isNotEmpty() && config.rawUri.isNotEmpty()) {
+            return item.config.rawUri == config.rawUri
+        }
+        return item.config.host == config.host && item.config.port == config.port
     }
 
     fun togglePinProfile(id: String) {
@@ -489,9 +598,9 @@ class MainActivity : AppCompatActivity() {
     fun pingProfile(profile: SavedProxyProfile) {
         if (isPingingOne) return
         isPingingOne = true
-        VpnManager.infoBanner = "Đang đo ping ${profile.name}..."
+        VpnManager.infoBanner = "Đang đo Real Ping HTTP 204 ${profile.name}..."
         val isXray = profile.config.protocolType.usesXrayCore && profile.config.rawUri.isNotEmpty()
-        if (isXray && !XrayBridge.isXrayRunning()) {
+        if (isXray) {
             ioExec.execute {
                 val map = XrayBridge.pingBatch(listOf(profile.id to profile.config), config, timeoutSec = 4)
                 val ms = map[profile.id]
@@ -500,7 +609,7 @@ class MainActivity : AppCompatActivity() {
                     profilePings[profile.id] = ms ?: -1
                     activePingMs = ms
                     if (ms == null) {
-                        VpnManager.lastError = "Không kết nối được ${profile.name} (timeout hoặc sai key)"
+                        VpnManager.lastError = "Không kết nối được ${profile.name} (HTTP 204 timeout hoặc sai cấu hình)"
                     } else {
                         VpnManager.lastError = null
                     }
@@ -508,12 +617,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         } else {
-            NetworkChecker.measureTcpPing(profile.config.host, profile.config.port, 3000) { ms ->
+            NetworkChecker.measureRealProxyPing(profile.config, 3500) { ms ->
                 isPingingOne = false
                 profilePings[profile.id] = ms ?: -1
                 activePingMs = ms
                 if (ms == null) {
-                    VpnManager.lastError = "Không phản hồi TCP tại ${profile.config.host}:${profile.config.port}"
+                    VpnManager.lastError = "Proxy ${profile.config.host}:${profile.config.port} không thông ra Internet (HTTP 204 lỗi/timeout)"
                 } else {
                     VpnManager.lastError = null
                 }
@@ -528,58 +637,46 @@ class MainActivity : AppCompatActivity() {
             return
         }
         isPingingAll = true
-        VpnManager.infoBanner = "⚡ Đang đo ping ${targetProfiles.size} máy chủ..."
+        VpnManager.infoBanner = "⚡ Đang đo Real Ping HTTP 204 cho ${targetProfiles.size} máy chủ..."
         for (p in targetProfiles) profilePings.remove(p.id)
         rebuildCurrentTab()
 
         val xrayItems = targetProfiles.filter { it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty() }
-        val tcpItems = targetProfiles.filter { !(it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty()) }
+        val directProxyItems = targetProfiles.filter { !(it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty()) }
         val globalCfg = config.copyConfig()
-        val running = XrayBridge.isXrayRunning()
 
         ioExec.execute {
-            val results = mutableMapOf<String, Int?>()
-            val pool = Executors.newFixedThreadPool(8)
-            val latch = java.util.concurrent.CountDownLatch(targetProfiles.size)
-            fun tcpPingAsync(item: SavedProxyProfile) {
-                pool.execute {
-                    try {
-                        val s = java.net.Socket()
-                        try { ProxyVpnService.protectSocket(s) } catch (_: Throwable) {}
-                        val cleanHost = item.config.host.trim().trim('[', ']', ' ')
-                        if (cleanHost.isNotEmpty() && item.config.port in 1..65535) {
-                            val st = System.nanoTime()
-                            s.connect(java.net.InetSocketAddress(cleanHost, item.config.port), 2500)
-                            results[item.id] = maxOf(1, ((System.nanoTime() - st) / 1_000_000L).toInt())
-                            try { s.close() } catch (_: Throwable) {}
-                        } else {
-                            results[item.id] = null
+            val results = java.util.concurrent.ConcurrentHashMap<String, Int>()
+            if (directProxyItems.isNotEmpty()) {
+                val pool = Executors.newFixedThreadPool(6)
+                val latch = java.util.concurrent.CountDownLatch(directProxyItems.size)
+                for (item in directProxyItems) {
+                    pool.execute {
+                        try {
+                            val ms = NetworkChecker.probeHttp204ViaProxySync(item.config, timeoutMs = 3000, protect = true)
+                            if (ms != null && ms > 0) {
+                                results[item.id] = ms
+                            }
+                        } finally {
+                            latch.countDown()
                         }
-                    } catch (_: Throwable) {
-                        results[item.id] = null
-                    } finally {
-                        latch.countDown()
                     }
                 }
+                try { latch.await(6, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) {}
+                pool.shutdownNow()
             }
 
-            for (p in tcpItems) tcpPingAsync(p)
-            for (p in xrayItems) {
-                if (running) {
-                    tcpPingAsync(p)
-                } else {
-                    latch.countDown()
-                }
-            }
-            try { latch.await(6, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) {}
-            pool.shutdownNow()
-
-            if (xrayItems.isNotEmpty() && !running) {
+            if (xrayItems.isNotEmpty()) {
                 var offset = 0
                 while (offset < xrayItems.size) {
                     val end = minOf(offset + XrayBridge.maxPingBatchConfigs, xrayItems.size)
                     val slice = xrayItems.subList(offset, end).map { it.id to it.config }
-                    results.putAll(XrayBridge.pingBatch(slice, globalCfg, timeoutSec = 4))
+                    val batchRes = XrayBridge.pingBatch(slice, globalCfg, timeoutSec = 4)
+                    for ((id, ms) in batchRes) {
+                        if (ms != null && ms > 0) {
+                            results[id] = ms
+                        }
+                    }
                     offset = end
                 }
             }
@@ -590,7 +687,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val alive = targetProfiles.count { (profilePings[it.id] ?: -1) > 0 }
                 isPingingAll = false
-                VpnManager.infoBanner = "✓ Đo ping xong: $alive/${targetProfiles.size} máy chủ phản hồi"
+                VpnManager.infoBanner = "✓ Real Ping HTTP 204 xong: $alive/${targetProfiles.size} máy chủ thông mạng"
                 rebuildCurrentTab()
                 onDone?.invoke()
             }
@@ -1049,6 +1146,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("tile_auto_connect", false)) {
+            intent.removeExtra("tile_auto_connect")
+            requestConnect()
+            return
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 if (intent.type?.startsWith("text/") == true) {
@@ -1093,6 +1195,14 @@ class MainActivity : AppCompatActivity() {
             "import", "add" -> {
                 val target = uri.getQueryParameter("url")
                 if (!target.isNullOrBlank()) handleScannedOrPastedText(target, "URL Scheme")
+            }
+            "hotspot" -> {
+                val on = uri.getQueryParameter("on")
+                config.enableLanShare = (on == null || on == "1" || on == "true")
+                SharedStore.saveConfig(config)
+                if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+                VpnManager.infoBanner = if (config.enableLanShare) "📡 Đã bật phát Proxy qua Hotspot/LAN" else "Đã tắt phát Proxy qua Hotspot/LAN"
+                rebuildCurrentTab()
             }
         }
     }

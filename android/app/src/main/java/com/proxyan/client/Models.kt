@@ -7,11 +7,15 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -126,7 +130,12 @@ data class ProxyConfigModel(
     var fragmentInterval: String = "10-20",
     var fragmentMaxSplit: String = "",
     var blockedDomains: String = "",
-    var autoRefreshSubsOnLaunch: Boolean = true
+    var autoRefreshSubsOnLaunch: Boolean = true,
+    var nodeSpoofSni: String = "",
+    var autoFailover: Boolean = false,
+    var enableLanShare: Boolean = false,
+    var lanShareSocksPort: Int = 1080,
+    var lanShareHttpPort: Int = 8080
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("protocolType", protocolType.raw)
@@ -155,6 +164,11 @@ data class ProxyConfigModel(
         put("fragmentMaxSplit", fragmentMaxSplit)
         put("blockedDomains", blockedDomains)
         put("autoRefreshSubsOnLaunch", autoRefreshSubsOnLaunch)
+        put("nodeSpoofSni", nodeSpoofSni)
+        put("autoFailover", autoFailover)
+        put("enableLanShare", enableLanShare)
+        put("lanShareSocksPort", lanShareSocksPort)
+        put("lanShareHttpPort", lanShareHttpPort)
     }
 
     fun copyConfig(): ProxyConfigModel = fromJson(toJson())
@@ -167,6 +181,7 @@ data class ProxyConfigModel(
             autoSpoofSni != other.autoSpoofSni ||
             enableSpoofSni != other.enableSpoofSni ||
             spoofSni.trim() != other.spoofSni.trim() ||
+            nodeSpoofSni.trim() != other.nodeSpoofSni.trim() ||
             spoofMode != other.spoofMode ||
             verifyPeerCertByName.trim() != other.verifyPeerCertByName.trim() ||
             enableTlsFragment != other.enableTlsFragment ||
@@ -177,7 +192,11 @@ data class ProxyConfigModel(
             blockedDomains.trim() != other.blockedDomains.trim() ||
             dnsServer.trim() != other.dnsServer.trim() ||
             mtu != other.mtu ||
-            bypassDomains.trim() != other.bypassDomains.trim()
+            bypassDomains.trim() != other.bypassDomains.trim() ||
+            autoFailover != other.autoFailover ||
+            enableLanShare != other.enableLanShare ||
+            lanShareSocksPort != other.lanShareSocksPort ||
+            lanShareHttpPort != other.lanShareHttpPort
     }
 
     fun toShareLink(name: String? = null): String {
@@ -222,7 +241,12 @@ data class ProxyConfigModel(
                 fragmentInterval = o.optString("fragmentInterval", "10-20"),
                 fragmentMaxSplit = o.optString("fragmentMaxSplit", ""),
                 blockedDomains = o.optString("blockedDomains", ""),
-                autoRefreshSubsOnLaunch = o.optBoolean("autoRefreshSubsOnLaunch", true)
+                autoRefreshSubsOnLaunch = o.optBoolean("autoRefreshSubsOnLaunch", true),
+                nodeSpoofSni = o.optString("nodeSpoofSni", ""),
+                autoFailover = o.optBoolean("autoFailover", false),
+                enableLanShare = o.optBoolean("enableLanShare", false),
+                lanShareSocksPort = o.optInt("lanShareSocksPort", 1080).coerceIn(1024, 65535),
+                lanShareHttpPort = o.optInt("lanShareHttpPort", 8080).coerceIn(1024, 65535)
             )
         }
     }
@@ -381,7 +405,7 @@ data class SubscriptionGroup(
 }
 
 data class ProxyanBackupPayload(
-    val version: String = "5.3",
+    val version: String = "5.4",
     val exportedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     val config: ProxyConfigModel,
     val profiles: List<SavedProxyProfile>,
@@ -432,6 +456,315 @@ data class WifiSubnetInfo(
     val suggestedGatewayIp: String
 )
 
+data class XrayNodeFields(
+    var protocolType: ProxyProtocol = ProxyProtocol.VLESS,
+    var remark: String = "",
+    var host: String = "",
+    var port: Int = 443,
+    var credential: String = "",
+    var cipherOrFlow: String = "",
+    var network: String = "tcp",
+    var security: String = "tls",
+    var sni: String = "",
+    var wsHost: String = "",
+    var path: String = "",
+    var fingerprint: String = "chrome",
+    var alpn: String = "",
+    var realityPubKey: String = "",
+    var realityShortId: String = "",
+    var extraQuery: List<Pair<String, String>> = emptyList(),
+    var vmessExtra: Map<String, String> = emptyMap()
+)
+
+object XrayNodeInspector {
+    fun defaultFields(proto: ProxyProtocol): XrayNodeFields = when (proto) {
+        ProxyProtocol.VMESS -> XrayNodeFields(protocolType = ProxyProtocol.VMESS, port = 443, cipherOrFlow = "auto", network = "ws", security = "tls")
+        ProxyProtocol.TROJAN -> XrayNodeFields(protocolType = ProxyProtocol.TROJAN, port = 443, network = "tcp", security = "tls")
+        ProxyProtocol.SHADOWSOCKS -> XrayNodeFields(protocolType = ProxyProtocol.SHADOWSOCKS, port = 8388, cipherOrFlow = "aes-256-gcm", network = "tcp", security = "none")
+        ProxyProtocol.HYSTERIA2 -> XrayNodeFields(protocolType = ProxyProtocol.HYSTERIA2, port = 443, network = "udp", security = "tls")
+        ProxyProtocol.WIREGUARD -> XrayNodeFields(protocolType = ProxyProtocol.WIREGUARD, port = 2408, network = "udp", security = "none", path = "172.16.0.2/32")
+        else -> XrayNodeFields(protocolType = ProxyProtocol.VLESS, port = 443, network = "ws", security = "tls")
+    }
+
+    private fun parseRawQuery(rawQuery: String?): List<Pair<String, String>> {
+        if (rawQuery.isNullOrEmpty()) return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (part in rawQuery.split("&")) {
+            if (part.isEmpty()) continue
+            val kv = part.split("=", limit = 2)
+            val k = Uri.decode(kv[0])
+            val v = if (kv.size > 1) Uri.decode(kv[1]) else ""
+            if (k.isNotEmpty()) out.add(k to v)
+        }
+        return out
+    }
+
+    fun parse(raw: String, fallbackProto: ProxyProtocol = ProxyProtocol.VLESS): XrayNodeFields? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return defaultFields(fallbackProto)
+        val lower = trimmed.lowercase(Locale.US)
+
+        if (lower.startsWith("vmess://")) {
+            val b64 = trimmed.substring("vmess://".length).trim()
+            val decoded = NetworkDiagnostics.decodeBase64Flexible(b64)?.toString(Charsets.UTF_8)
+            if (decoded != null) {
+                try {
+                    val obj = JSONObject(decoded)
+                    val host = obj.optString("add", "").trim('[', ']', ' ')
+                    val port = obj.opt("port")?.toString()?.trim()?.toIntOrNull() ?: 443
+                    val tlsRaw = obj.optString("tls", "").lowercase(Locale.US)
+                    val netRaw = obj.optString("net", "").lowercase(Locale.US)
+                    val known = setOf("v", "ps", "add", "port", "id", "scy", "net", "host", "path", "tls", "sni", "alpn", "fp")
+                    val extras = mutableMapOf<String, String>()
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (!known.contains(k)) {
+                            val v = obj.optString(k, "")
+                            if (v.isNotEmpty()) extras[k] = v
+                        }
+                    }
+                    return XrayNodeFields(
+                        protocolType = ProxyProtocol.VMESS,
+                        remark = obj.optString("ps", ""),
+                        host = host,
+                        port = if (port in 1..65535) port else 443,
+                        credential = obj.optString("id", ""),
+                        cipherOrFlow = obj.optString("scy", "auto").ifEmpty { "auto" },
+                        network = netRaw.ifEmpty { "tcp" },
+                        security = if (tlsRaw == "tls") "tls" else "none",
+                        sni = obj.optString("sni", ""),
+                        wsHost = obj.optString("host", ""),
+                        path = obj.optString("path", ""),
+                        fingerprint = obj.optString("fp", ""),
+                        alpn = obj.optString("alpn", ""),
+                        vmessExtra = extras
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        if (lower.startsWith("ss://")) {
+            val body = trimmed.substring("ss://".length)
+            val hashParts = body.split("#", limit = 2)
+            val mainPart = hashParts[0]
+            val remark = if (hashParts.size > 1) Uri.decode(hashParts[1]) else ""
+            val norm = if (mainPart.contains("@")) {
+                "ss://$mainPart"
+            } else {
+                val dec = NetworkDiagnostics.decodeBase64Flexible(mainPart)?.toString(Charsets.UTF_8) ?: return null
+                "ss://$dec"
+            }
+            val uri = try { Uri.parse(norm) } catch (_: Throwable) { return null }
+            val host = uri.host?.trim('[', ']', ' ') ?: return null
+            if (host.isEmpty()) return null
+            val port = if (uri.port > 0) uri.port else 8388
+            var method = "aes-256-gcm"
+            var password = ""
+            val ui = uri.userInfo ?: ""
+            if (ui.contains(":")) {
+                val parts = ui.split(":", limit = 2)
+                method = Uri.decode(parts[0])
+                password = Uri.decode(parts[1])
+            } else if (ui.isNotEmpty()) {
+                val dec = NetworkDiagnostics.decodeBase64Flexible(Uri.decode(ui))?.toString(Charsets.UTF_8)
+                if (dec != null && dec.contains(":")) {
+                    val parts = dec.split(":", limit = 2)
+                    method = parts[0]
+                    password = parts[1]
+                }
+            }
+            return XrayNodeFields(
+                protocolType = ProxyProtocol.SHADOWSOCKS,
+                remark = remark,
+                host = host,
+                port = port,
+                credential = password,
+                cipherOrFlow = method,
+                network = "tcp",
+                security = "none",
+                extraQuery = parseRawQuery(uri.encodedQuery)
+            )
+        }
+
+        val uri = try { Uri.parse(trimmed) } catch (_: Throwable) { return null }
+        val host = uri.host?.trim('[', ']', ' ') ?: return null
+        if (host.isEmpty()) return null
+        val proto = when {
+            lower.startsWith("vless://") -> ProxyProtocol.VLESS
+            lower.startsWith("trojan://") -> ProxyProtocol.TROJAN
+            lower.startsWith("hysteria2://") || lower.startsWith("hy2://") -> ProxyProtocol.HYSTERIA2
+            lower.startsWith("wireguard://") || lower.startsWith("wg://") -> ProxyProtocol.WIREGUARD
+            else -> fallbackProto
+        }
+        val port = if (uri.port > 0) uri.port else if (proto == ProxyProtocol.WIREGUARD) 2408 else 443
+        val userCred = Uri.decode(uri.userInfo ?: "")
+        val remark = Uri.decode(uri.fragment ?: "")
+        val qItems = parseRawQuery(uri.encodedQuery)
+        fun qVal(vararg names: String): String {
+            for (n in names) {
+                val hit = qItems.firstOrNull { it.first.equals(n, ignoreCase = true) }?.second
+                if (!hit.isNullOrEmpty()) return hit
+            }
+            return ""
+        }
+
+        if (proto == ProxyProtocol.WIREGUARD) {
+            val handled = setOf("publickey", "address")
+            return XrayNodeFields(
+                protocolType = ProxyProtocol.WIREGUARD,
+                remark = remark,
+                host = host,
+                port = port,
+                credential = userCred,
+                cipherOrFlow = qVal("publickey"),
+                network = "udp",
+                security = "none",
+                path = qVal("address"),
+                extraQuery = qItems.filter { !handled.contains(it.first.lowercase(Locale.US)) }
+            )
+        }
+
+        if (proto == ProxyProtocol.HYSTERIA2) {
+            val handled = setOf("sni", "peer", "alpn")
+            return XrayNodeFields(
+                protocolType = ProxyProtocol.HYSTERIA2,
+                remark = remark,
+                host = host,
+                port = port,
+                credential = userCred,
+                cipherOrFlow = qVal("obfs"),
+                network = "udp",
+                security = "tls",
+                sni = qVal("sni", "peer"),
+                alpn = qVal("alpn"),
+                extraQuery = qItems.filter { !handled.contains(it.first.lowercase(Locale.US)) }
+            )
+        }
+
+        val net = qVal("type").lowercase(Locale.US)
+        val pbk = qVal("pbk")
+        val secRaw = qVal("security").lowercase(Locale.US)
+        val effectiveSec = when {
+            secRaw.isNotEmpty() -> secRaw
+            pbk.isNotEmpty() -> "reality"
+            proto == ProxyProtocol.TROJAN -> "tls"
+            else -> "none"
+        }
+        val pathOrSvc = if (net == "grpc") qVal("serviceName", "path") else qVal("path", "serviceName")
+        val handled = setOf("type", "security", "sni", "peer", "host", "path", "servicename", "fp", "alpn", "flow", "pbk", "sid", "encryption")
+        return XrayNodeFields(
+            protocolType = proto,
+            remark = remark,
+            host = host,
+            port = port,
+            credential = userCred,
+            cipherOrFlow = qVal("flow"),
+            network = net.ifEmpty { "tcp" },
+            security = effectiveSec,
+            sni = qVal("sni", "peer"),
+            wsHost = qVal("host"),
+            path = pathOrSvc,
+            fingerprint = qVal("fp"),
+            alpn = qVal("alpn"),
+            realityPubKey = pbk,
+            realityShortId = qVal("sid"),
+            extraQuery = qItems.filter { !handled.contains(it.first.lowercase(Locale.US)) }
+        )
+    }
+
+    fun buildUri(f: XrayNodeFields, customRemark: String? = null): String? {
+        val cleanHost = f.host.trim().trim('[', ']')
+        if (cleanHost.isEmpty() || f.port !in 1..65535) return null
+        val urlHost = if (cleanHost.contains(":")) "[$cleanHost]" else cleanHost
+        val cred = f.credential.trim()
+        val remark = customRemark?.trim()?.takeIf { it.isNotEmpty() } ?: f.remark.trim()
+        val frag = if (remark.isNotEmpty()) "#" + Uri.encode(remark) else ""
+
+        fun encodeQuery(items: List<Pair<String, String>>): String {
+            val valid = items.filter { it.second.trim().isNotEmpty() }
+            if (valid.isEmpty()) return ""
+            return "?" + valid.joinToString("&") { "${Uri.encode(it.first)}=${Uri.encode(it.second.trim())}" }
+        }
+
+        return when (f.protocolType) {
+            ProxyProtocol.VMESS -> {
+                if (cred.isEmpty()) return null
+                val obj = JSONObject().apply {
+                    put("v", "2")
+                    put("ps", remark.ifEmpty { "VMess $cleanHost:${f.port}" })
+                    put("add", cleanHost)
+                    put("port", f.port.toString())
+                    put("id", cred)
+                    put("aid", f.vmessExtra["aid"] ?: "0")
+                    put("scy", f.cipherOrFlow.trim().ifEmpty { "auto" })
+                    put("net", f.network.ifEmpty { "tcp" })
+                    put("type", f.vmessExtra["type"] ?: "none")
+                    put("host", f.wsHost.trim())
+                    put("path", f.path.trim())
+                    put("tls", if (f.security == "tls") "tls" else "")
+                    put("sni", f.sni.trim())
+                    put("alpn", f.alpn.trim())
+                    put("fp", f.fingerprint.trim())
+                }
+                for ((k, v) in f.vmessExtra) {
+                    if (!obj.has(k)) obj.put(k, v)
+                }
+                val b64 = Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                "vmess://$b64"
+            }
+            ProxyProtocol.SHADOWSOCKS -> {
+                if (cred.isEmpty()) return null
+                val method = f.cipherOrFlow.trim().ifEmpty { "aes-256-gcm" }
+                val b64 = Base64.encodeToString("$method:$cred".toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                "ss://$b64@$urlHost:${f.port}${encodeQuery(f.extraQuery)}$frag"
+            }
+            ProxyProtocol.HYSTERIA2 -> {
+                if (cred.isEmpty()) return null
+                val q = mutableListOf<Pair<String, String>>()
+                if (f.sni.isNotEmpty()) q.add("sni" to f.sni)
+                if (f.alpn.isNotEmpty()) q.add("alpn" to f.alpn)
+                q.addAll(f.extraQuery)
+                "hysteria2://${Uri.encode(cred)}@$urlHost:${f.port}${encodeQuery(q)}$frag"
+            }
+            ProxyProtocol.WIREGUARD -> {
+                if (cred.isEmpty()) return null
+                val q = mutableListOf<Pair<String, String>>()
+                if (f.cipherOrFlow.isNotEmpty()) q.add("publickey" to f.cipherOrFlow)
+                if (f.path.isNotEmpty()) q.add("address" to f.path)
+                q.addAll(f.extraQuery)
+                "wireguard://${Uri.encode(cred)}@$urlHost:${f.port}${encodeQuery(q)}$frag"
+            }
+            ProxyProtocol.VLESS, ProxyProtocol.TROJAN -> {
+                if (cred.isEmpty()) return null
+                val scheme = if (f.protocolType == ProxyProtocol.TROJAN) "trojan" else "vless"
+                val net = f.network.ifEmpty { "tcp" }.lowercase(Locale.US)
+                val sec = f.security.ifEmpty { if (f.protocolType == ProxyProtocol.TROJAN) "tls" else "none" }.lowercase(Locale.US)
+                val q = mutableListOf<Pair<String, String>>()
+                if (f.protocolType == ProxyProtocol.VLESS) q.add("encryption" to "none")
+                q.add("security" to sec)
+                q.add("type" to net)
+                if ((sec == "tls" || sec == "reality") && f.sni.isNotEmpty()) q.add("sni" to f.sni)
+                if ((sec == "tls" || sec == "reality") && f.fingerprint.isNotEmpty()) q.add("fp" to f.fingerprint)
+                if (f.protocolType == ProxyProtocol.VLESS && f.cipherOrFlow.isNotEmpty()) q.add("flow" to f.cipherOrFlow)
+                if (sec == "reality") {
+                    if (f.realityPubKey.isNotEmpty()) q.add("pbk" to f.realityPubKey)
+                    if (f.realityShortId.isNotEmpty()) q.add("sid" to f.realityShortId)
+                }
+                if (f.alpn.isNotEmpty()) q.add("alpn" to f.alpn)
+                if (f.wsHost.isNotEmpty()) q.add("host" to f.wsHost)
+                if (f.path.isNotEmpty()) {
+                    q.add((if (net == "grpc") "serviceName" else "path") to f.path)
+                }
+                q.addAll(f.extraQuery)
+                "$scheme://${Uri.encode(cred)}@$urlHost:${f.port}${encodeQuery(q)}$frag"
+            }
+            else -> null
+        }
+    }
+}
+
 object NetworkDiagnostics {
     fun detectWifiSubnet(context: Context): WifiSubnetInfo? {
         return try {
@@ -474,6 +807,123 @@ object NetworkDiagnostics {
 
     private fun longToIpv4(v: Long): String {
         return "${(v shr 24) and 0xFF}.${(v shr 16) and 0xFF}.${(v shr 8) and 0xFF}.${v and 0xFF}"
+    }
+
+    fun resolveIPAddresses(host: String): Pair<List<String>, List<String>> {
+        val clean = host.trim().trim('[', ']', ' ')
+        if (clean.isEmpty()) return emptyList<String>() to emptyList()
+        if (isRawIPAddress(clean)) {
+            return if (clean.contains(":")) emptyList<String>() to listOf(clean) else listOf(clean) to emptyList()
+        }
+        return try {
+            val addrs = InetAddress.getAllByName(clean)
+            val v4 = mutableListOf<String>()
+            val v6 = mutableListOf<String>()
+            for (a in addrs) {
+                val ip = a.hostAddress?.substringBefore('%') ?: continue
+                if (a is Inet4Address && !v4.contains(ip)) v4.add(ip)
+                else if (a is Inet6Address && !v6.contains(ip)) v6.add(ip)
+            }
+            v4 to v6
+        } catch (_: Throwable) {
+            emptyList<String>() to emptyList()
+        }
+    }
+
+    fun detectShareableLanIps(context: Context): List<Pair<String, String>> {
+        val results = mutableListOf<Pair<String, String>>()
+        val seenIps = mutableSetOf<String>()
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement() ?: continue
+                if (!nif.isUp || nif.isLoopback) continue
+                val n = nif.name.lowercase(Locale.US)
+                if (n.startsWith("tun") || n.startsWith("ppp") || n.startsWith("rmnet") ||
+                    n.startsWith("ccmni") || n.startsWith("pdp") || n.startsWith("dummy") || n.startsWith("v4-")) {
+                    continue
+                }
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (seenIps.contains(ip)) continue
+                        seenIps.add(ip)
+                        val label = when {
+                            n.contains("ap") || n.startsWith("swlan") || n == "wlan1" || n == "wlan2" -> "Hotspot Wi-Fi"
+                            n.startsWith("rndis") || n.startsWith("usb") || n.startsWith("ncm") -> "USB Tethering"
+                            n.startsWith("wlan") -> if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.184.")) "Hotspot Wi-Fi" else "Wi-Fi LAN"
+                            n.startsWith("eth") -> "Ethernet LAN"
+                            else -> "LAN ($n)"
+                        }
+                        results.add(label to ip)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (results.isEmpty()) {
+            detectWifiSubnet(context)?.deviceIp?.let { ip ->
+                if (!seenIps.contains(ip)) results.add("Wi-Fi LAN" to ip)
+            }
+        }
+        return results.sortedBy { if (it.first.contains("Hotspot") || it.first.contains("USB")) 0 else 1 }
+    }
+
+    private val cachedPublicRoutesExcludingLan: List<Pair<String, Int>> by lazy {
+        val excluded = listOf(
+            0x00000000L to 8,  // 0.0.0.0/8
+            0x0A000000L to 8,  // 10.0.0.0/8
+            0x7F000000L to 8,  // 127.0.0.0/8
+            0xA9FE0000L to 16, // 169.254.0.0/16
+            0xAC100000L to 12, // 172.16.0.0/12
+            0xC0A80000L to 16, // 192.168.0.0/16
+            0xE0000000L to 3   // 224.0.0.0/3
+        )
+        val out = mutableListOf<Pair<String, Int>>()
+        fun maskFor(p: Int): Long = if (p == 0) 0L else (0xFFFFFFFFL shl (32 - p)) and 0xFFFFFFFFL
+        fun rangeEnd(net: Long, p: Int): Long = if (p == 0) 0xFFFFFFFFL else (net or ((1L shl (32 - p)) - 1L))
+        fun split(net: Long, prefix: Int) {
+            val end = rangeEnd(net, prefix)
+            var covered = false
+            var overlaps = false
+            for ((exNet, exP) in excluded) {
+                val exStart = exNet and maskFor(exP)
+                val exEnd = rangeEnd(exStart, exP)
+                if (net >= exStart && end <= exEnd) {
+                    covered = true
+                    break
+                }
+                if (net <= exEnd && end >= exStart) {
+                    overlaps = true
+                }
+            }
+            if (covered) return
+            if (!overlaps || prefix >= 32) {
+                out.add(longToIpv4(net) to prefix)
+                return
+            }
+            val nextP = prefix + 1
+            val half = 1L shl (32 - nextP)
+            split(net, nextP)
+            split(net + half, nextP)
+        }
+        split(0L, 0)
+        out
+    }
+
+    fun computePublicIpv4RoutesExcludingLan(): List<Pair<String, Int>> = cachedPublicRoutesExcludingLan
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 23) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+                pm.isIgnoringBatteryOptimizations(context.packageName)
+            } else true
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     fun isRawIPAddress(host: String): Boolean {
@@ -824,9 +1274,9 @@ object SharedStore {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.versionName ?: "5.3"
+            info.versionName ?: "5.4"
         } catch (_: Throwable) {
-            "5.3"
+            "5.4"
         }
     }
 }

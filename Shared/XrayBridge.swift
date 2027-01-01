@@ -345,6 +345,7 @@ public enum XrayBridge {
         _ proxyOutbound: inout [String: Any],
         rawShareLink: String = "",
         fallbackHost: String = "",
+        nodeSpoofSni: String = "",
         autoSpoofSni: Bool = false,
         enableSpoofSni: Bool = false,
         spoofSni: String = "",
@@ -381,11 +382,14 @@ public enum XrayBridge {
         let realServerAddr = extractOutboundTargetAddress(proxyOutbound, fallback: fallbackHost)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
 
-        // 3. Determine active Spoof SNI domain (Priority: Link `?spoof=` -> Manual Spoof SNI -> Auto Spoof SNI)
+        // 3. Determine active Spoof SNI domain (Priority: Per-node Spoof -> Link `?spoof=` -> Global Spoof -> Auto Spoof)
         var effectiveSpoof = ""
         var usedAutoSpoof = false
+        let cleanPerNodeSpoof = cleanDomainInput(nodeSpoofSni)
 
-        if let fromLink = linkExtras.spoofDomain, !fromLink.isEmpty {
+        if !cleanPerNodeSpoof.isEmpty {
+            effectiveSpoof = cleanPerNodeSpoof
+        } else if let fromLink = linkExtras.spoofDomain, !fromLink.isEmpty {
             effectiveSpoof = fromLink
         } else if enableSpoofSni {
             effectiveSpoof = cleanDomainInput(spoofSni)
@@ -542,6 +546,7 @@ public enum XrayBridge {
         enableUdp: Bool = true,
         blockAds: Bool = true,
         routingMode: RoutingMode = .global,
+        nodeSpoofSni: String = "",
         autoSpoofSni: Bool = false,
         enableSpoofSni: Bool = false,
         spoofSni: String = "",
@@ -569,6 +574,7 @@ public enum XrayBridge {
             &proxyOutbound,
             rawShareLink: link,
             fallbackHost: bootstrapHost ?? "",
+            nodeSpoofSni: nodeSpoofSni,
             autoSpoofSni: autoSpoofSni,
             enableSpoofSni: enableSpoofSni,
             spoofSni: spoofSni,
@@ -745,6 +751,7 @@ public enum XrayBridge {
     /// Applies active Magic V2Ray Spoof SNI & FinalMask Fragment settings so 4G/DPI-bypassed nodes ping accurately!
     public static func pingBatch(
         shareLinks: [String],
+        nodeSpoofSnis: [String] = [],
         timeoutSec: Int = 4,
         url: String = "https://www.gstatic.com/generate_204",
         globalConfig: ProxyConfigModel? = nil
@@ -761,10 +768,12 @@ public enum XrayBridge {
                   var proxyOutbound = extractPrimaryProxyOutbound(from: dataDict) else {
                 continue
             }
+            let perNodeSni = idx < nodeSpoofSnis.count ? nodeSpoofSnis[idx] : ""
             proxyOutbound["tag"] = "proxy"
             tuneAndApplyMagicDpi(
                 &proxyOutbound,
                 rawShareLink: trimmed,
+                nodeSpoofSni: perNodeSni,
                 autoSpoofSni: globalConfig?.autoSpoofSni ?? false,
                 enableSpoofSni: globalConfig?.enableSpoofSni ?? false,
                 spoofSni: globalConfig?.spoofSni ?? "",
@@ -821,12 +830,14 @@ public enum XrayBridge {
 
     public static func pingRealDelay(
         shareLink: String,
+        nodeSpoofSni: String = "",
         timeoutSec: Int = 4,
         url: String = "https://www.gstatic.com/generate_204",
         globalConfig: ProxyConfigModel? = nil
     ) -> Int? {
         return pingBatch(
             shareLinks: [shareLink],
+            nodeSpoofSnis: [nodeSpoofSni],
             timeoutSec: timeoutSec,
             url: url,
             globalConfig: globalConfig
