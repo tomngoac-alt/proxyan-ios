@@ -11,7 +11,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var flushTimer: DispatchSourceTimer?
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
-        let cfg = SharedStore.loadConfig()
+        let cfg: ProxyConfigModel = {
+            if let proto = self.protocolConfiguration as? NETunnelProviderProtocol,
+               let jsonStr = proto.providerConfiguration?["config_json"] as? String,
+               let data = jsonStr.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode(ProxyConfigModel.self, from: data) {
+                return decoded
+            }
+            return SharedStore.loadConfig()
+        }()
         self.activeConfig = cfg
         self.flushedUp = 0
         self.flushedDown = 0

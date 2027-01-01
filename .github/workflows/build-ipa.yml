@@ -54,6 +54,10 @@ jobs:
             exit 1
           fi
 
+          # Remove any stale _CodeSignature / mobileprovision before clean ldid entitlement signing
+          find "$APP_PATH" -name "_CodeSignature" -type d -exec rm -rf {} + 2>/dev/null || true
+          find "$APP_PATH" -name "embedded.mobileprovision" -delete 2>/dev/null || true
+
           # Ad-hoc sign any embedded frameworks/dylibs first so iOS CoreTrust/TrollStore loads them cleanly
           for FW_DIR in "$APP_PATH/Frameworks" "$APPEX_PATH/Frameworks"; do
             if [ -d "$FW_DIR" ]; then
@@ -69,13 +73,17 @@ jobs:
             fi
           done
 
-          # Sign PacketTunnel extension binary first with networkextension + app-group entitlements
-          if [ -d "$APPEX_PATH" ]; then
-            ldid -SPacketTunnel/PacketTunnel.entitlements "$APPEX_PATH/PacketTunnel"
-          fi
+          # Sign PacketTunnel extension binary with team + app-id + packet-tunnel-provider entitlements
+          ldid -SPacketTunnel/PacketTunnel.entitlements "$APPEX_PATH/PacketTunnel"
+          for req in "TROLLTROLL.com.proxyan.client.PacketTunnel" "<string>TROLLTROLL</string>" "packet-tunnel-provider"; do
+            ldid -e "$APPEX_PATH/PacketTunnel" | grep -qF "$req" || { echo "Missing $req in PacketTunnel" >&2; exit 1; }
+          done
 
-          # Sign main app binary with networkextension + app-group entitlements
+          # Sign main app binary with team + app-id + packet-tunnel-provider entitlements
           ldid -SProxyanClient/ProxyanClient.entitlements "$APP_PATH/ProxyanClient"
+          for req in "TROLLTROLL.com.proxyan.client" "<string>TROLLTROLL</string>" "packet-tunnel-provider"; do
+            ldid -e "$APP_PATH/ProxyanClient" | grep -qF "$req" || { echo "Missing $req in ProxyanClient" >&2; exit 1; }
+          done
 
           # Package into standard TrollStore .ipa and .tipa
           rm -rf Payload ProxyanClient-TrollStore.ipa ProxyanClient-TrollStore.tipa
@@ -97,9 +105,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0-latest
-          name: "Proxyan Client iOS v2.0 Pro (TrollStore)"
-          body: "Tải trực tiếp `ProxyanClient-TrollStore.ipa` hoặc `.tipa` và mở bằng TrollStore trên iPhone."
+          tag_name: v2.1-latest
+          name: "Proxyan Client iOS v2.1 Pro (TrollStore VPN Fix)"
+          body: "Bản v2.1 Pro đã bổ sung đầy đủ `application-identifier` & `team-identifier` (`TROLLTROLL`) để iOS bật hộp thoại xin quyền thêm cấu hình VPN trên TrollStore."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

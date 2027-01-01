@@ -65,7 +65,7 @@ struct ContentView: View {
             Text("Proxyan")
                 .font(.system(size: 24, weight: .bold))
                 .foregroundColor(.white)
-            Text("v2.0 Pro")
+            Text("v2.1 Pro")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(cyanAccent)
                 .padding(.horizontal, 7)
@@ -114,7 +114,7 @@ struct ContentView: View {
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(config.mode == .socks5Full ? "SOCKS5" : "HTTP") • \(config.host):\(syncPortPreview)")
+                Text("\(config.mode == .socks5Full ? "SOCKS5" : "HTTP") • \(config.host):\(String(syncPortPreview))")
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .foregroundColor(.white)
                 Spacer()
@@ -336,7 +336,7 @@ struct ContentView: View {
                                 Text(item.name)
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundColor(.white)
-                                Text("\(item.config.mode == .socks5Full ? "SOCKS5" : "HTTP") • \(item.config.host):\(item.config.port)")
+                                Text("\(item.config.mode == .socks5Full ? "SOCKS5" : "HTTP") • \(item.config.host):\(String(item.config.port))")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(textSub)
                             }

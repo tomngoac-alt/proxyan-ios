@@ -109,6 +109,10 @@ final class VPNManager: ObservableObject {
         proto.providerBundleIdentifier = SharedStore.tunnelBundleId
         proto.serverAddress = "\(config.host):\(config.port)"
         proto.disconnectOnSleep = false
+        if let jsonData = try? JSONEncoder().encode(config),
+           let jsonStr = String(data: jsonData, encoding: .utf8) {
+            proto.providerConfiguration = ["config_json": jsonStr]
+        }
 
         targetManager.protocolConfiguration = proto
         targetManager.localizedDescription = "Proxyan v2.0"

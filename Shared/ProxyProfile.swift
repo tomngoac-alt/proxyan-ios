@@ -204,8 +204,8 @@ public enum NetworkDiagnostics {
 }
 
 public enum SharedStore {
-    public static let appGroupId = "group.com.example.proxyan.ios"
-    public static let tunnelBundleId = "com.example.proxyan.ios.PacketTunnel"
+    public static let appGroupId = "group.com.proxyan.client"
+    public static let tunnelBundleId = "com.proxyan.client.PacketTunnel"
 
     private static let keyConfig = "proxyan_ios_config"
     private static let keyProfiles = "proxyan_ios_profiles_v2"
