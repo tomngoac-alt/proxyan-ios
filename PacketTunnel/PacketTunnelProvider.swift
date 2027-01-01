@@ -189,7 +189,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let dns = NEDNSSettings(servers: finalDns)
             dns.matchDomains = [""]
             if !cfg.protocolType.usesXrayCore && !cfg.enableUdp && Self.allServersSupportDoT(finalDns) {
-                dns.protocol = .tls
+                dns.dnsProtocol = .tls
             }
             settings.dnsSettings = dns
         }
