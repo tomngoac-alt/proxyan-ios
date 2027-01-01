@@ -132,7 +132,7 @@ enum NetworkChecker {
             let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             let decodedText: String
             if !trimmed.contains("://"),
-               let b64Data = Data(base64Encoded: trimmed.replacingOccurrences(of: "\n", with: ""), options: .ignoreUnknownCharacters),
+               let b64Data = NetworkDiagnostics.decodeBase64Flexible(trimmed),
                let s = String(data: b64Data, encoding: .utf8) {
                 decodedText = s
             } else {
@@ -143,8 +143,8 @@ enum NetworkChecker {
             for line in decodedText.components(separatedBy: .newlines) {
                 let l = line.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !l.isEmpty, !l.hasPrefix("#") else { continue }
-                if let parsed = NetworkDiagnostics.parseProxyUri(l) {
-                    let name = parsed.name ?? "\(parsed.config.mode == .socks5Full ? "SOCKS5" : "HTTP") \(parsed.config.host):\(parsed.config.port)"
+                if let parsed = NetworkDiagnostics.parseAnyProxyUri(l) {
+                    let name = parsed.name ?? "\(parsed.config.protocolType.badge) \(parsed.config.host):\(parsed.config.port)"
                     results.append(SavedProxyProfile(name: name, config: parsed.config))
                 }
             }
@@ -154,7 +154,7 @@ enum NetworkChecker {
                     completion(.failure(NSError(
                         domain: "com.proxyan.client",
                         code: 2,
-                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy link socks5:// hoặc http:// nào trong Subscription"]
+                        userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy link VLESS/VMess/Trojan/SS/SOCKS5/HTTP nào trong Subscription"]
                     )))
                 } else {
                     completion(.success(results))

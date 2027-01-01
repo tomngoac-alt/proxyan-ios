@@ -11,7 +11,8 @@ struct ContentView: View {
     @State private var showEditorSheet = false
     @State private var editingProfileId: UUID? = nil
     @State private var editName: String = ""
-    @State private var editMode: ProxyMode = .socks5Full
+    @State private var editProto: ProxyProtocol = .socks5
+    @State private var editRawUri: String = ""
     @State private var editHost: String = "192.168.43.1"
     @State private var editPortText: String = "1080"
     @State private var editUser: String = ""
@@ -19,11 +20,12 @@ struct ContentView: View {
 
     @State private var showQRScanner = false
     @State private var showSubSheet = false
-    @State private var subUrlText: String = ""
+    @State private var subUrlText: String = SharedStore.savedSubUrl
     @State private var isImportingSub = false
     @State private var showResetAlert = false
+    @State private var xrayVersionText: String = "Xray-core v26"
 
-    // Theme Palette (Happ / v2RayTun Dark OLED)
+    // Theme Palette (Shadowrocket / Happ Dark OLED)
     private let bgDark = Color(red: 0.04, green: 0.05, blue: 0.08)
     private let cardDark = Color(red: 0.08, green: 0.10, blue: 0.14)
     private let pillDark = Color(red: 0.13, green: 0.16, blue: 0.22)
@@ -31,6 +33,7 @@ struct ContentView: View {
     private let primaryBlue = Color(red: 0.18, green: 0.50, blue: 0.95)
     private let emerald = Color(red: 0.06, green: 0.74, blue: 0.51)
     private let cyanAccent = Color(red: 0.22, green: 0.75, blue: 0.98)
+    private let purpleAccent = Color(red: 0.58, green: 0.35, blue: 0.96)
     private let amber = Color(red: 0.96, green: 0.62, blue: 0.04)
     private let textSub = Color(red: 0.60, green: 0.64, blue: 0.70)
 
@@ -61,6 +64,14 @@ struct ContentView: View {
                 .tag(2)
         }
         .accentColor(cyanAccent)
+        .onAppear {
+            DispatchQueue.global(qos: .utility).async {
+                let ver = XrayBridge.xrayVersion()
+                DispatchQueue.main.async {
+                    xrayVersionText = ver
+                }
+            }
+        }
         .sheet(isPresented: $showEditorSheet) {
             serverEditorModal
         }
@@ -96,8 +107,19 @@ struct ContentView: View {
         }
     }
 
+    private func badgeColor(for proto: ProxyProtocol) -> Color {
+        switch proto {
+        case .vless: return purpleAccent
+        case .vmess: return primaryBlue
+        case .trojan: return amber
+        case .shadowsocks: return Color(red: 0.08, green: 0.65, blue: 0.65)
+        case .socks5: return emerald
+        case .http: return cyanAccent
+        }
+    }
+
     // =========================================================================
-    // MARK: - TAB 1: HOME (Happ / v2RayTun Style)
+    // MARK: - TAB 1: HOME (Shadowrocket / Happ / v2RayTun Style)
     // =========================================================================
 
     private var homeTab: some View {
@@ -120,7 +142,7 @@ struct ContentView: View {
             Text("Proxyan")
                 .font(.system(size: 24, weight: .bold))
                 .foregroundColor(.white)
-            Text("v3.0")
+            Text("v4.0")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(cyanAccent)
                 .padding(.horizontal, 7)
@@ -148,18 +170,17 @@ struct ContentView: View {
 
     private var powerHeroCard: some View {
         VStack(spacing: 14) {
-            // Big Circular Power Button (Happ / v2RayTun centerpiece)
             Button(action: {
                 vpn.toggle(config: config)
             }) {
                 ZStack {
                     Circle()
                         .fill((isConnected ? emerald : (isBusy ? amber : primaryBlue)).opacity(0.16))
-                        .frame(width: 156, height: 156)
+                        .frame(width: 154, height: 154)
 
                     Circle()
                         .stroke(isConnected ? emerald : (isBusy ? amber : primaryBlue), lineWidth: 3)
-                        .frame(width: 136, height: 136)
+                        .frame(width: 134, height: 134)
 
                     Circle()
                         .fill(
@@ -173,7 +194,7 @@ struct ContentView: View {
                                 endPoint: .bottomTrailing
                             )
                         )
-                        .frame(width: 122, height: 122)
+                        .frame(width: 120, height: 120)
 
                     VStack(spacing: 6) {
                         Image(systemName: "power")
@@ -188,28 +209,27 @@ struct ContentView: View {
             .disabled(isBusy)
             .padding(.top, 4)
 
-            // Active Endpoint Badge
             HStack(spacing: 6) {
-                Text(config.mode == .socks5Full ? "SOCKS5" : "HTTP")
+                Text(config.protocolType.badge)
                     .font(.system(size: 10, weight: .bold))
                     .foregroundColor(.white)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(config.mode == .socks5Full ? emerald : primaryBlue)
+                    .background(badgeColor(for: config.protocolType))
                     .cornerRadius(5)
 
                 Text("\(config.host):\(String(config.port))")
                     .font(.system(size: 13, weight: .bold, design: .monospaced))
                     .foregroundColor(.white)
+                    .lineLimit(1)
 
                 if let ms = vpn.pingMs {
                     Text("• \(ms) ms")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundColor(ms < 80 ? emerald : amber)
+                        .foregroundColor(ms < 120 ? emerald : amber)
                 }
             }
 
-            // Live Speed & Traffic Strip
             HStack(spacing: 8) {
                 VStack(spacing: 2) {
                     Text("TỐC ĐỘ ↑")
@@ -320,7 +340,7 @@ struct ContentView: View {
     private var serverListCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("MÁY CHỦ PROXY (\(profiles.count))")
+                Text("MÁY CHỦ (\(profiles.count))")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(textSub)
                 Spacer()
@@ -336,10 +356,9 @@ struct ContentView: View {
                 .disabled(vpn.isPingingAll)
             }
 
-            // Quick Action Row (Auto Android IP, Paste, QR, Subscription)
             HStack(spacing: 6) {
                 Button(action: autoDetectAndroidHotspot) {
-                    Text("🔍 Tìm Android")
+                    Text("🔍 Android")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
@@ -370,15 +389,17 @@ struct ContentView: View {
                     Text("☁️ Sub")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.white)
-                        .frame(width: 60, height: 34)
+                        .frame(width: 62, height: 34)
                         .background(pillDark)
                         .cornerRadius(8)
                 }
             }
 
-            // Server Rows
             ForEach(profiles) { item in
-                let active = (item.config.mode == config.mode && item.config.host == config.host && item.config.port == config.port)
+                let active = (item.config.protocolType == config.protocolType &&
+                              item.config.host == config.host &&
+                              item.config.port == config.port &&
+                              item.config.rawUri == config.rawUri)
                 let pingVal = vpn.profilePings[item.id]
 
                 HStack(spacing: 8) {
@@ -386,12 +407,12 @@ struct ContentView: View {
                         selectProfile(item)
                     }) {
                         HStack(spacing: 10) {
-                            Text(item.config.mode == .socks5Full ? "S5" : "HT")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            Text(item.config.protocolType.badge)
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
-                                .frame(width: 28, height: 28)
-                                .background(item.config.mode == .socks5Full ? emerald.opacity(0.85) : primaryBlue.opacity(0.85))
-                                .cornerRadius(7)
+                                .frame(width: 44, height: 26)
+                                .background(badgeColor(for: item.config.protocolType))
+                                .cornerRadius(6)
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
@@ -401,13 +422,14 @@ struct ContentView: View {
                                 Text("\(item.config.host):\(String(item.config.port))")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(textSub)
+                                    .lineLimit(1)
                             }
                             Spacer()
 
                             if let p = pingVal {
                                 Text(p > 0 ? "\(p) ms" : "Lỗi")
                                     .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundColor(p <= 0 ? .red : (p < 80 ? emerald : amber))
+                                    .foregroundColor(p <= 0 ? .red : (p < 150 ? emerald : amber))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 3)
                                     .background(bgDark)
@@ -423,18 +445,18 @@ struct ContentView: View {
                         Image(systemName: "pencil")
                             .font(.system(size: 12))
                             .foregroundColor(textSub)
-                            .padding(6)
+                            .padding(5)
                     }
 
                     Button(action: {
-                        let uri = item.config.toUriString(name: item.name)
+                        let uri = item.config.toShareLink(name: item.name)
                         UIPasteboard.general.string = uri
-                        vpn.infoBanner = "✓ Đã copy: \(uri)"
+                        vpn.infoBanner = "✓ Đã copy link cấu hình"
                     }) {
                         Image(systemName: "doc.on.doc")
                             .font(.system(size: 12))
                             .foregroundColor(textSub)
-                            .padding(6)
+                            .padding(5)
                     }
 
                     if profiles.count > 1 {
@@ -442,7 +464,7 @@ struct ContentView: View {
                             Image(systemName: "trash")
                                 .font(.system(size: 12))
                                 .foregroundColor(.red.opacity(0.8))
-                                .padding(6)
+                                .padding(5)
                         }
                     }
                 }
@@ -459,7 +481,7 @@ struct ContentView: View {
     }
 
     // =========================================================================
-    // MARK: - TAB 2: ROUTING (Happ Style)
+    // MARK: - TAB 2: ROUTING (Shadowrocket / Happ Style)
     // =========================================================================
 
     private var routingTab: some View {
@@ -491,7 +513,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // DNS Presets
                     VStack(alignment: .leading, spacing: 10) {
                         Text("MÁY CHỦ DNS")
                             .font(.system(size: 11, weight: .bold))
@@ -517,7 +538,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // MTU Selector
                     VStack(alignment: .leading, spacing: 10) {
                         Text("KÍCH THƯỚC GÓI MTU (MẶC ĐỊNH: 1500)")
                             .font(.system(size: 11, weight: .bold))
@@ -545,7 +565,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Bypass Domains
                     VStack(alignment: .leading, spacing: 8) {
                         Text("TÊN MIỀN BỎ QUA PROXY (HTTP MODE)")
                             .font(.system(size: 11, weight: .bold))
@@ -560,7 +579,7 @@ struct ContentView: View {
                             .foregroundColor(.white)
                             .onChange(of: config.bypassDomains) { _ in SharedStore.saveConfig(config) }
 
-                        Text("Mẹo: Sau khi đổi Quy tắc / DNS / MTU, hãy Ngắt kết nối rồi Kết nối lại để áp dụng.")
+                        Text("Sau khi đổi Quy tắc / DNS / MTU, hãy Ngắt kết nối rồi Kết nối lại để áp dụng.")
                             .font(.system(size: 11))
                             .foregroundColor(textSub)
                     }
@@ -590,7 +609,7 @@ struct ContentView: View {
     }
 
     // =========================================================================
-    // MARK: - TAB 3: SETTINGS & LOGS (v2RayTun / Happ Style)
+    // MARK: - TAB 3: SETTINGS & LOGS
     // =========================================================================
 
     private var settingsTab: some View {
@@ -602,7 +621,6 @@ struct ContentView: View {
                         .font(.system(size: 22, weight: .bold))
                         .foregroundColor(.white)
 
-                    // Connection Behavior
                     VStack(alignment: .leading, spacing: 12) {
                         Text("ỨNG DỤNG")
                             .font(.system(size: 11, weight: .bold))
@@ -622,7 +640,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Traffic Counter Summary
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("THỐNG KÊ DUNG LƯỢNG")
@@ -665,17 +682,19 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Diagnostics Card
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("CHẨN ĐOÁN VPN")
+                        Text("LÕI & CHẨN ĐOÁN HỆ THỐNG")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(textSub)
 
+                        Text("Core: Xray \(xrayVersionText) + hev-socks5-tunnel")
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(emerald)
                         let wifi = NetworkDiagnostics.detectWifiSubnet()
-                        Text("Wi-Fi iPhone: \(wifi?.deviceIp ?? "Chưa kết nối Wi-Fi")")
+                        Text("Wi-Fi iPhone: \(wifi?.deviceIp ?? "Đang dùng 4G / Chưa nối Wi-Fi")")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(.white)
-                        Text("Gateway dự kiến: \(wifi?.suggestedGatewayIp ?? "--")")
+                        Text("Gateway Hotspot: \(wifi?.suggestedGatewayIp ?? "--")")
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(cyanAccent)
                         Text("Ngắt gần nhất: \(vpn.lastDisconnectReason)")
@@ -687,7 +706,6 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Persistent Log Viewer
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("NHẬT KÝ HOẠT ĐỘNG")
@@ -732,7 +750,7 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Text(editingProfileId == nil ? "Thêm máy chủ Proxy" : "Sửa máy chủ Proxy")
+                        Text(editingProfileId == nil ? "Thêm máy chủ VPN / Proxy" : "Sửa máy chủ")
                             .font(.headline)
                             .foregroundColor(.white)
                         Spacer()
@@ -740,56 +758,73 @@ struct ContentView: View {
                             .foregroundColor(textSub)
                     }
 
-                    TextField("Tên gợi nhớ (vd: Proxyan Android)", text: $editName)
+                    TextField("Tên gợi nhớ", text: $editName)
                         .padding(10)
                         .background(pillDark)
                         .cornerRadius(8)
                         .foregroundColor(.white)
 
-                    Picker("Giao thức", selection: $editMode) {
-                        ForEach(ProxyMode.allCases) { m in
-                            Text(m.displayName).tag(m)
-                        }
+                    Picker("Loại", selection: $editProto) {
+                        Text("VLESS").tag(ProxyProtocol.vless)
+                        Text("VMess").tag(ProxyProtocol.vmess)
+                        Text("Trojan").tag(ProxyProtocol.trojan)
+                        Text("SS").tag(ProxyProtocol.shadowsocks)
+                        Text("SOCKS5").tag(ProxyProtocol.socks5)
+                        Text("HTTP").tag(ProxyProtocol.http)
                     }
                     .pickerStyle(SegmentedPickerStyle())
-                    .onChange(of: editMode) { m in
-                        if m == .socks5Full && editPortText == "8080" { editPortText = "1080" }
-                        if m == .httpProxy && editPortText == "1080" { editPortText = "8080" }
+                    .onChange(of: editProto) { p in
+                        if p == .socks5 && editPortText == "8080" { editPortText = "1080" }
+                        if p == .http && editPortText == "1080" { editPortText = "8080" }
                     }
 
-                    HStack(spacing: 10) {
-                        TextField("IP / Host (vd: 192.168.43.1)", text: $editHost)
-                            .keyboardType(.URL)
+                    if editProto.usesXrayCore {
+                        Text("Dán link vless://, vmess://, trojan:// hoặc ss://:")
+                            .font(.system(size: 12))
+                            .foregroundColor(textSub)
+
+                        TextField("vless://... hoặc vmess://...", text: $editRawUri)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
                             .padding(10)
                             .background(pillDark)
                             .cornerRadius(8)
                             .foregroundColor(.white)
+                    } else {
+                        HStack(spacing: 10) {
+                            TextField("IP / Host (vd: 192.168.43.1)", text: $editHost)
+                                .keyboardType(.URL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
 
-                        TextField("Port", text: $editPortText)
-                            .keyboardType(.numberPad)
-                            .padding(10)
-                            .background(pillDark)
-                            .cornerRadius(8)
-                            .foregroundColor(.white)
-                            .frame(width: 84)
-                    }
+                            TextField("Port", text: $editPortText)
+                                .keyboardType(.numberPad)
+                                .padding(10)
+                                .background(pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                                .frame(width: 84)
+                        }
 
-                    HStack(spacing: 10) {
-                        TextField("User (tùy chọn)", text: $editUser)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                            .padding(10)
-                            .background(pillDark)
-                            .cornerRadius(8)
-                            .foregroundColor(.white)
+                        HStack(spacing: 10) {
+                            TextField("User (tùy chọn)", text: $editUser)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
 
-                        SecureField("Pass (tùy chọn)", text: $editPass)
-                            .padding(10)
-                            .background(pillDark)
-                            .cornerRadius(8)
-                            .foregroundColor(.white)
+                            SecureField("Pass (tùy chọn)", text: $editPass)
+                                .padding(10)
+                                .background(pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                        }
                     }
 
                     Button(action: commitEditorSave) {
@@ -820,11 +855,11 @@ struct ContentView: View {
                         .foregroundColor(textSub)
                 }
 
-                Text("Hỗ trợ link danh sách socks5:// hoặc http:// (dạng text thường hoặc base64 giống Happ / v2RayTun).")
+                Text("Hỗ trợ đầy đủ link Sub của Shadowrocket / Happ / v2RayTun (VMess, VLESS, Trojan, Shadowsocks, SOCKS5, HTTP — base64 hoặc text thường).")
                     .font(.system(size: 12))
                     .foregroundColor(textSub)
 
-                TextField("https://example.com/sub.txt", text: $subUrlText)
+                TextField("https://example.com/api/v1/client/subscribe?token=...", text: $subUrlText)
                     .keyboardType(.URL)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
@@ -834,7 +869,7 @@ struct ContentView: View {
                     .foregroundColor(.white)
 
                 Button(action: runSubscriptionImport) {
-                    Text(isImportingSub ? "Đang tải danh sách..." : "Tải & Nhập máy chủ")
+                    Text(isImportingSub ? "Đang tải máy chủ..." : "Tải & Nhập danh sách máy chủ")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
@@ -856,7 +891,6 @@ struct ContentView: View {
 
     private func selectProfile(_ item: SavedProxyProfile) {
         var next = item.config
-        // Keep current global routing preferences
         next.enableUdp = config.enableUdp
         next.bypassLan = config.bypassLan
         next.dnsServer = config.dnsServer
@@ -877,7 +911,8 @@ struct ContentView: View {
         if let p = profile {
             editingProfileId = p.id
             editName = p.name
-            editMode = p.config.mode
+            editProto = p.config.protocolType
+            editRawUri = p.config.rawUri
             editHost = p.config.host
             editPortText = String(p.config.port)
             editUser = p.config.username
@@ -885,7 +920,8 @@ struct ContentView: View {
         } else {
             editingProfileId = nil
             editName = ""
-            editMode = .socks5Full
+            editProto = .socks5
+            editRawUri = ""
             editHost = NetworkDiagnostics.detectWifiSubnet()?.suggestedGatewayIp ?? "192.168.43.1"
             editPortText = "1080"
             editUser = ""
@@ -895,20 +931,37 @@ struct ContentView: View {
     }
 
     private func commitEditorSave() {
-        let host = editHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !host.isEmpty, let port = Int(editPortText.trimmingCharacters(in: .whitespaces)), (1...65535).contains(port) else {
-            vpn.errorMessage = "IP hoặc Port không hợp lệ"
-            return
-        }
-        let name = editName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = name.isEmpty ? "\(editMode == .socks5Full ? "SOCKS5" : "HTTP") \(host):\(String(port))" : name
-
         var newCfg = config
-        newCfg.mode = editMode
-        newCfg.host = host
-        newCfg.port = port
-        newCfg.username = editUser
-        newCfg.password = editPass
+        var finalName = editName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if editProto.usesXrayCore {
+            guard let parsed = NetworkDiagnostics.parseAnyProxyUri(editRawUri) else {
+                vpn.errorMessage = "Link \(editProto.badge) không hợp lệ"
+                return
+            }
+            newCfg.protocolType = parsed.config.protocolType
+            newCfg.rawUri = parsed.config.rawUri
+            newCfg.host = parsed.config.host
+            newCfg.port = parsed.config.port
+            if finalName.isEmpty {
+                finalName = parsed.name ?? "\(parsed.config.protocolType.badge) \(parsed.config.host):\(String(parsed.config.port))"
+            }
+        } else {
+            let host = editHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty, let port = Int(editPortText.trimmingCharacters(in: .whitespaces)), (1...65535).contains(port) else {
+                vpn.errorMessage = "IP hoặc Port không hợp lệ"
+                return
+            }
+            newCfg.protocolType = editProto
+            newCfg.rawUri = ""
+            newCfg.host = host
+            newCfg.port = port
+            newCfg.username = editUser
+            newCfg.password = editPass
+            if finalName.isEmpty {
+                finalName = "\(editProto.badge) \(host):\(String(port))"
+            }
+        }
 
         if let id = editingProfileId, let idx = profiles.firstIndex(where: { $0.id == id }) {
             profiles[idx] = SavedProxyProfile(id: id, name: finalName, config: newCfg)
@@ -933,27 +986,29 @@ struct ContentView: View {
             return
         }
         let gw = sub.suggestedGatewayIp
+        config.protocolType = .socks5
+        config.rawUri = ""
         config.host = gw
+        config.port = 1080
         SharedStore.saveConfig(config)
 
-        // Update default Proxyan profiles or prepend if missing
         var updatedAny = false
         for i in profiles.indices {
-            if profiles[i].name.contains("Proxyan") {
+            if !profiles[i].config.protocolType.usesXrayCore && profiles[i].name.contains("Proxyan") {
                 profiles[i].config.host = gw
                 updatedAny = true
             }
         }
         if !updatedAny {
             profiles.insert(
-                SavedProxyProfile(name: "Proxyan SOCKS5 (Toàn máy)", config: ProxyConfigModel(mode: .socks5Full, host: gw, port: 1080)),
+                SavedProxyProfile(name: "Proxyan SOCKS5 (Android)", config: ProxyConfigModel(protocolType: .socks5, host: gw, port: 1080)),
                 at: 0
             )
         }
         SharedStore.saveProfiles(profiles)
         vpn.errorMessage = nil
         vpn.infoBanner = "✓ Tìm thấy Hotspot Android: \(gw) (iPhone: \(sub.deviceIp))"
-        vpn.runPing(host: gw, port: config.port)
+        vpn.runPing(host: gw, port: 1080)
     }
 
     private func pasteFromClipboard() {
@@ -961,38 +1016,57 @@ struct ContentView: View {
             vpn.errorMessage = "Clipboard đang trống."
             return
         }
-        handleImportedUri(raw, source: "Clipboard")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"),
+           trimmed.contains("sub") || trimmed.contains("token") || trimmed.contains("subscribe") {
+            subUrlText = trimmed
+            showSubSheet = true
+            return
+        }
+        handleImportedUri(trimmed, source: "Clipboard")
     }
 
     private func handleImportedUri(_ raw: String, source: String) {
-        guard let parsed = NetworkDiagnostics.parseProxyUri(raw) else {
-            vpn.errorMessage = "Không nhận diện được link proxy từ \(source) (hỗ trợ socks5://, http://, ip:port)"
+        var added: [SavedProxyProfile] = []
+        for line in raw.components(separatedBy: .newlines) {
+            let l = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !l.isEmpty else { continue }
+            if let parsed = NetworkDiagnostics.parseAnyProxyUri(l) {
+                let title = parsed.name ?? "\(parsed.config.protocolType.badge) \(parsed.config.host):\(String(parsed.config.port))"
+                added.append(SavedProxyProfile(name: title, config: parsed.config))
+            }
+        }
+        guard !added.isEmpty else {
+            vpn.errorMessage = "Không nhận diện được link từ \(source) (hỗ trợ vless://, vmess://, trojan://, ss://, socks5://, http://)"
             return
         }
-        let title = parsed.name ?? "\(parsed.config.mode == .socks5Full ? "SOCKS5" : "HTTP") \(parsed.config.host):\(String(parsed.config.port))"
-        let item = SavedProxyProfile(name: title, config: parsed.config)
-        profiles.insert(item, at: 0)
+        profiles.insert(contentsOf: added, at: 0)
         SharedStore.saveProfiles(profiles)
-        config = parsed.config
-        SharedStore.saveConfig(config)
+        if let first = added.first {
+            config = first.config
+            SharedStore.saveConfig(config)
+        }
         vpn.errorMessage = nil
-        vpn.infoBanner = "✓ Đã nhập từ \(source): \(title)"
+        vpn.infoBanner = "✓ Đã nhập \(added.count) máy chủ từ \(source)"
     }
 
     private func runSubscriptionImport() {
         isImportingSub = true
+        SharedStore.savedSubUrl = subUrlText.trimmingCharacters(in: .whitespacesAndNewlines)
         NetworkChecker.importSubscription(urlString: subUrlText) { result in
             isImportingSub = false
             switch result {
             case .success(let list):
-                profiles.insert(contentsOf: list, at: 0)
+                // Keep manual Proxyan Android profiles, replace/prepend new subscription servers
+                let localProxyan = profiles.filter { !$0.config.protocolType.usesXrayCore }
+                profiles = list + localProxyan
                 SharedStore.saveProfiles(profiles)
                 if let first = list.first {
                     config = first.config
                     SharedStore.saveConfig(config)
                 }
                 showSubSheet = false
-                vpn.infoBanner = "✓ Đã nhập \(list.count) máy chủ từ Subscription"
+                vpn.infoBanner = "✓ Đã nhập \(list.count) máy chủ (VMess/VLESS/Trojan/SS)"
                 vpn.pingAll(profiles: profiles)
             case .failure(let err):
                 vpn.errorMessage = "Lỗi Subscription: \(err.localizedDescription)"

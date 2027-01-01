@@ -1,22 +1,51 @@
 import Darwin
 import Foundation
 
-public enum ProxyMode: String, Codable, CaseIterable, Identifiable {
-    case socks5Full = "socks5"
-    case httpProxy = "http"
+public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
+    case vless = "vless"
+    case vmess = "vmess"
+    case trojan = "trojan"
+    case shadowsocks = "ss"
+    case socks5 = "socks5"
+    case http = "http"
 
     public var id: String { rawValue }
 
+    public var badge: String {
+        switch self {
+        case .vless: return "VLESS"
+        case .vmess: return "VMESS"
+        case .trojan: return "TROJAN"
+        case .shadowsocks: return "SS"
+        case .socks5: return "S5"
+        case .http: return "HTTP"
+        }
+    }
+
     public var displayName: String {
         switch self {
-        case .socks5Full: return "SOCKS5 (Toàn máy)"
-        case .httpProxy: return "HTTP / HTTPS (Nhẹ)"
+        case .vless: return "VLESS (Xray)"
+        case .vmess: return "VMess (Xray)"
+        case .trojan: return "Trojan (Xray)"
+        case .shadowsocks: return "Shadowsocks"
+        case .socks5: return "SOCKS5 (Proxyan)"
+        case .http: return "HTTP (Nhẹ)"
+        }
+    }
+
+    public var usesXrayCore: Bool {
+        switch self {
+        case .vless, .vmess, .trojan, .shadowsocks:
+            return true
+        case .socks5, .http:
+            return false
         }
     }
 }
 
 public struct ProxyConfigModel: Codable, Equatable {
-    public var mode: ProxyMode
+    public var protocolType: ProxyProtocol
+    public var rawUri: String
     public var host: String
     public var port: Int
     public var username: String
@@ -29,7 +58,8 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var mtu: Int
 
     public init(
-        mode: ProxyMode = .socks5Full,
+        protocolType: ProxyProtocol = .socks5,
+        rawUri: String = "",
         host: String = "192.168.43.1",
         port: Int = 1080,
         username: String = "",
@@ -41,7 +71,8 @@ public struct ProxyConfigModel: Codable, Equatable {
         bypassDomains: String = "captive.apple.com, *.local",
         mtu: Int = 1500
     ) {
-        self.mode = mode
+        self.protocolType = protocolType
+        self.rawUri = rawUri
         self.host = host
         self.port = port
         self.username = username
@@ -54,8 +85,11 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.mtu = mtu
     }
 
-    public func toUriString(name: String? = nil) -> String {
-        let scheme = (mode == .httpProxy) ? "http" : "socks5"
+    public func toShareLink(name: String? = nil) -> String {
+        if protocolType.usesXrayCore, !rawUri.isEmpty {
+            return rawUri
+        }
+        let scheme = (protocolType == .http) ? "http" : "socks5"
         var auth = ""
         if !username.isEmpty {
             let u = username.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? username
@@ -113,8 +147,6 @@ public struct WifiSubnetInfo {
 }
 
 public enum NetworkDiagnostics {
-    /// Detects active iPhone Wi-Fi (`en0`) IPv4 subnet and computes Android Hotspot gateway IP (e.g. `192.168.x.1`),
-    /// working automatically even on Android 11+ randomized hotspot subnets.
     public static func detectWifiSubnet() -> WifiSubnetInfo? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
@@ -132,7 +164,6 @@ public enum NetworkDiagnostics {
 
             let sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             let ipHostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
-            // Skip link-local 169.254.x.x
             if (ipHostOrder & 0xFFFF0000) == 0xA9FE0000 { continue }
 
             var maskHostOrder: UInt32 = 0xFFFFFF00
@@ -156,6 +187,38 @@ public enum NetworkDiagnostics {
         return nil
     }
 
+    /// Resolves a hostname to IPv4 addresses (used to exclude VPN server IP from TUN routes).
+    public static func resolveIPv4Addresses(for host: String) -> [String] {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var testAddr = in_addr()
+        if trimmed.withCString({ inet_pton(AF_INET, $0, &testAddr) == 1 }) {
+            return [trimmed]
+        }
+
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(trimmed, nil, &hints, &res) == 0, let first = res else { return [] }
+        defer { freeaddrinfo(res) }
+
+        var ips: [String] = []
+        var ptr: UnsafeMutablePointer<addrinfo>? = first
+        while let cur = ptr {
+            if let sa = cur.pointee.ai_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    let ip = String(cString: buf)
+                    if !ips.contains(ip) { ips.append(ip) }
+                }
+            }
+            ptr = cur.pointee.ai_next
+        }
+        return ips
+    }
+
     private static func ipv4String(fromHostOrder val: UInt32) -> String {
         let b1 = (val >> 24) & 0xFF
         let b2 = (val >> 16) & 0xFF
@@ -164,42 +227,114 @@ public enum NetworkDiagnostics {
         return "\(b1).\(b2).\(b3).\(b4)"
     }
 
-    /// Parses clipboard strings like `socks5://user:pass@192.168.43.1:1080#MyProxy`,
-    /// `http://192.168.43.1:8080`, or plain `192.168.43.1:1080`.
-    public static func parseProxyUri(_ raw: String) -> (name: String?, config: ProxyConfigModel)? {
+    /// Parses ANY Shadowrocket / v2RayTun / Happ URI:
+    /// `vmess://`, `vless://`, `trojan://`, `ss://`, `socks5://`, `socks://`, `http://`, `https://`, or `ip:port`.
+    public static func parseAnyProxyUri(_ raw: String) -> (name: String?, config: ProxyConfigModel)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
 
-        let withScheme: String
-        if trimmed.contains("://") {
-            withScheme = trimmed
-        } else {
-            withScheme = "socks5://\(trimmed)"
-        }
-
-        guard let comp = URLComponents(string: withScheme),
-              let host = comp.host, !host.isEmpty else {
+        // 1. VMess (base64 JSON)
+        if lower.hasPrefix("vmess://") {
+            let b64Part = String(trimmed.dropFirst("vmess://".count))
+            if let decodedData = decodeBase64Flexible(b64Part),
+               let json = try? JSONSerialization.jsonObject(with: decodedData) as? [String: Any] {
+                let host = (json["add"] as? String) ?? ""
+                let port: Int = {
+                    if let p = json["port"] as? Int { return p }
+                    if let s = json["port"] as? String, let p = Int(s) { return p }
+                    return 443
+                }()
+                let ps = (json["ps"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !host.isEmpty, (1...65535).contains(port) else { return nil }
+                let cfg = ProxyConfigModel(protocolType: .vmess, rawUri: trimmed, host: host, port: port)
+                return (ps?.isEmpty == false ? ps : "VMess \(host):\(port)", cfg)
+            }
+            // Fallback for URI-style vmess://
+            if let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty {
+                let port = comp.port ?? 443
+                let label = comp.fragment?.removingPercentEncoding
+                let cfg = ProxyConfigModel(protocolType: .vmess, rawUri: trimmed, host: host, port: port)
+                return (label, cfg)
+            }
             return nil
         }
 
+        // 2. VLESS
+        if lower.hasPrefix("vless://") {
+            guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
+            let port = comp.port ?? 443
+            let label = comp.fragment?.removingPercentEncoding
+            let cfg = ProxyConfigModel(protocolType: .vless, rawUri: trimmed, host: host, port: port)
+            return (label, cfg)
+        }
+
+        // 3. Trojan
+        if lower.hasPrefix("trojan://") {
+            guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
+            let port = comp.port ?? 443
+            let label = comp.fragment?.removingPercentEncoding
+            let cfg = ProxyConfigModel(protocolType: .trojan, rawUri: trimmed, host: host, port: port)
+            return (label, cfg)
+        }
+
+        // 4. Shadowsocks (SIP002 or legacy base64)
+        if lower.hasPrefix("ss://") {
+            let bodyAndFrag = String(trimmed.dropFirst("ss://".count))
+            let parts = bodyAndFrag.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let mainPart = String(parts[0])
+            let label = parts.count > 1 ? String(parts[1]).removingPercentEncoding : nil
+
+            if mainPart.contains("@") {
+                if let comp = URLComponents(string: "ss://\(mainPart)"), let host = comp.host, !host.isEmpty {
+                    let port = comp.port ?? 8388
+                    let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: host, port: port)
+                    return (label, cfg)
+                }
+            } else if let decoded = decodeBase64Flexible(mainPart), let s = String(data: decoded, encoding: .utf8),
+                      let comp = URLComponents(string: "ss://\(s)"), let host = comp.host, !host.isEmpty {
+                let port = comp.port ?? 8388
+                let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: host, port: port)
+                return (label, cfg)
+            }
+            return nil
+        }
+
+        // 5. SOCKS5 / HTTP / plain ip:port
+        let withScheme = trimmed.contains("://") ? trimmed : "socks5://\(trimmed)"
+        guard let comp = URLComponents(string: withScheme), let host = comp.host, !host.isEmpty else {
+            return nil
+        }
         let scheme = (comp.scheme ?? "socks5").lowercased()
-        let mode: ProxyMode = (scheme.hasPrefix("http")) ? .httpProxy : .socks5Full
-        let defaultPort = (mode == .httpProxy) ? 8080 : 1080
-        let port = comp.port ?? defaultPort
+        let proto: ProxyProtocol = scheme.hasPrefix("http") ? .http : .socks5
+        let port = comp.port ?? (proto == .http ? 8080 : 1080)
         guard (1...65535).contains(port) else { return nil }
 
-        var cfg = ProxyConfigModel(
-            mode: mode,
+        let cfg = ProxyConfigModel(
+            protocolType: proto,
+            rawUri: "",
             host: host,
             port: port,
             username: comp.user?.removingPercentEncoding ?? "",
-            password: comp.password?.removingPercentEncoding ?? ""
+            password: comp.password?.removingPercentEncoding ?? "",
+            enableUdp: proto == .socks5
         )
         let label = comp.fragment?.removingPercentEncoding
-        if mode == .httpProxy {
-            cfg.enableUdp = false
-        }
         return (label, cfg)
+    }
+
+    public static func decodeBase64Flexible(_ str: String) -> Data? {
+        var s = str
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+        let rem = s.count % 4
+        if rem > 0 {
+            s += String(repeating: "=", count: 4 - rem)
+        }
+        return Data(base64Encoded: s, options: .ignoreUnknownCharacters)
     }
 }
 
@@ -207,8 +342,9 @@ public enum SharedStore {
     public static let appGroupId = "group.com.proxyan.client"
     public static let tunnelBundleId = "com.proxyan.client.PacketTunnel"
 
-    private static let keyConfig = "proxyan_ios_config"
-    private static let keyProfiles = "proxyan_ios_profiles_v2"
+    private static let keyConfig = "proxyan_ios_config_v4"
+    private static let keyProfiles = "proxyan_ios_profiles_v4"
+    private static let keySubUrl = "proxyan_ios_sub_url"
     private static let keyLifetimeUp = "proxyan_ios_lifetime_up"
     private static let keyLifetimeDown = "proxyan_ios_lifetime_down"
     private static let logFileName = "proxyan_ios.log"
@@ -232,6 +368,11 @@ public enum SharedStore {
         }
     }
 
+    public static var savedSubUrl: String {
+        get { defaults.string(forKey: keySubUrl) ?? "" }
+        set { defaults.set(newValue, forKey: keySubUrl) }
+    }
+
     public static func loadProfiles() -> [SavedProxyProfile] {
         if let data = defaults.data(forKey: keyProfiles),
            let list = try? JSONDecoder().decode([SavedProxyProfile].self, from: data),
@@ -241,12 +382,12 @@ public enum SharedStore {
         let gw = NetworkDiagnostics.detectWifiSubnet()?.suggestedGatewayIp ?? "192.168.43.1"
         let defaultsList = [
             SavedProxyProfile(
-                name: "Proxyan SOCKS5 (Toàn máy)",
-                config: ProxyConfigModel(mode: .socks5Full, host: gw, port: 1080)
+                name: "Proxyan SOCKS5 (Android)",
+                config: ProxyConfigModel(protocolType: .socks5, host: gw, port: 1080)
             ),
             SavedProxyProfile(
                 name: "Proxyan HTTP (Siêu nhẹ)",
-                config: ProxyConfigModel(mode: .httpProxy, host: gw, port: 8080, enableUdp: false)
+                config: ProxyConfigModel(protocolType: .http, host: gw, port: 8080, enableUdp: false)
             )
         ]
         saveProfiles(defaultsList)
@@ -317,7 +458,7 @@ public enum SharedStore {
         }
     }
 
-    public static func readLogs(maxLines: Int = 100) -> String {
+    public static func readLogs(maxLines: Int = 120) -> String {
         guard let url = logFileURL,
               let content = try? String(contentsOf: url, encoding: .utf8),
               !content.isEmpty else {

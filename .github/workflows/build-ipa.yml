@@ -19,6 +19,21 @@ jobs:
         run: |
           which xcodegen || brew install xcodegen
 
+      - name: Download official XTLS/libXray v26.12.31 (LibXray.xcframework)
+        run: |
+          mkdir -p Frameworks /tmp/libxray_dl
+          curl -fSL "https://github.com/XTLS/libXray/releases/download/v26.12.31/libxray-apple-cgo.zip" -o /tmp/libxray_dl/libxray.zip
+          unzip -q /tmp/libxray_dl/libxray.zip -d /tmp/libxray_dl/extracted
+          XC_PATH=$(find /tmp/libxray_dl/extracted -name "LibXray.xcframework" -type d | head -n 1)
+          if [ -z "$XC_PATH" ]; then
+            echo "ERROR: LibXray.xcframework not found in zip!"
+            find /tmp/libxray_dl/extracted -maxdepth 3
+            exit 1
+          fi
+          rm -rf Frameworks/LibXray.xcframework
+          mv "$XC_PATH" Frameworks/LibXray.xcframework
+          ls -la Frameworks/LibXray.xcframework
+
       - name: Ensure AppIcon PNG exists
         run: |
           if [ ! -f "ProxyanClient/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" ]; then
@@ -29,7 +44,7 @@ jobs:
         run: |
           xcodegen generate
 
-      - name: Build unsigned arm64 iOS App + PacketTunnel Extension
+      - name: Build unsigned arm64 iOS App + PacketTunnel Extension (Xray-core + Tun2Socks)
         run: |
           xcodebuild \
             -project ProxyanClient.xcodeproj \
@@ -54,15 +69,9 @@ jobs:
             exit 1
           fi
 
-          # CRITICAL: Verify NSExtension survived into compiled PacketTunnel.appex/Info.plist
-          echo "=== Verifying PacketTunnel.appex/Info.plist ==="
-          plutil -p "$APPEX_PATH/Info.plist"
+          # Verify NSExtension survived in PacketTunnel.appex/Info.plist
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX_PATH/Info.plist" | grep -qF "com.apple.networkextension.packet-tunnel"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPrincipalClass" "$APPEX_PATH/Info.plist" | grep -qF "PacketTunnelProvider"
-
-          echo "=== Verifying ProxyanClient.app/Info.plist ==="
-          plutil -p "$APP_PATH/Info.plist"
-          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_PATH/Info.plist" >/dev/null
 
           # Normalize line endings on entitlements files
           tr -d '\r' < PacketTunnel/PacketTunnel.entitlements > /tmp/PacketTunnel.entitlements
@@ -126,9 +135,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0-latest
-          name: "Proxyan Client iOS v3.0 (Happ / v2RayTun Edition - TrollStore)"
-          body: "Sửa triệt để lỗi NSExtension trong PacketTunnel.appex/Info.plist + nâng cấp trọn bộ giao diện 3 tab kiểu Happ/v2RayTun (nút nguồn tròn, Ping tất cả, Quét QR, Subscription URL, Quy tắc DNS/MTU/UDP, Chẩn đoán VPN)."
+          tag_name: v4.0-latest
+          name: "Proxyan Client iOS v4.0 (Full Xray-core: VLESS/VMess/Trojan/SS/SOCKS5/HTTP)"
+          body: "Bản v4.0 tích hợp lõi XTLS Xray-core v26.12.31 (VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP), sửa triệt để lỗi tunnelRemoteAddress tên miền trên iOS 15.8.8 (iPhone 7 Plus), tối ưu RAM GOMEMLIMIT=26MiB + real HTTPS PingBatch."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

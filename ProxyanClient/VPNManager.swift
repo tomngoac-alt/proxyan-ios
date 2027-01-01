@@ -240,12 +240,28 @@ final class VPNManager: ObservableObject {
         isPingingAll = true
         profilePings = [:]
 
+        let queue = DispatchQueue(label: "com.proxyan.client.pingall", attributes: .concurrent)
+        let semaphore = DispatchSemaphore(value: 4)
         let group = DispatchGroup()
+
         for item in profiles {
             group.enter()
-            NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { [weak self] ms in
-                self?.profilePings[item.id] = ms ?? -1
-                group.leave()
+            queue.async {
+                semaphore.wait()
+                if item.config.protocolType.usesXrayCore, !item.config.rawUri.isEmpty {
+                    let realMs = XrayBridge.pingRealDelay(shareLink: item.config.rawUri, timeoutSec: 4)
+                    DispatchQueue.main.async {
+                        self.profilePings[item.id] = realMs ?? -1
+                    }
+                    semaphore.signal()
+                    group.leave()
+                } else {
+                    NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { ms in
+                        self.profilePings[item.id] = ms ?? -1
+                        semaphore.signal()
+                        group.leave()
+                    }
+                }
             }
         }
         group.notify(queue: .main) { [weak self] in
