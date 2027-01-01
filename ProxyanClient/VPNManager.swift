@@ -656,7 +656,7 @@ final class VPNManager: ObservableObject {
                    let cleanIp = bestCleanIp,
                    ms > 300,
                    p.config.protocolType.usesXrayCore,
-                   var fields = XrayNodeInspector.parse(rawUri: p.config.rawUri, fallbackProto: p.config.protocolType),
+                   var fields = XrayNodeInspector.parse(uri: p.config.rawUri, fallbackProto: p.config.protocolType),
                    (fields.network == "ws" || fields.network == "httpupgrade" || fields.network == "xhttp"),
                    fields.security == "tls" {
                     let oldHost = fields.host
