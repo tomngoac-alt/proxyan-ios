@@ -1,3 +1,5 @@
+import CoreTelephony
+import CryptoKit
 import Foundation
 import Network
 
@@ -37,6 +39,21 @@ struct ScanCandidateItem: Identifiable, Equatable {
     let target: String
     let tag: String
     let latencyMs: Int
+}
+
+struct FullDiagnosticsSummary: Equatable {
+    let ipv4: String
+    let ipv6Status: String
+    let isIpv6Leaking: Bool
+    let dnsResolverText: String
+    let isDnsSafe: Bool
+    let udpStatusText: String
+    let isUdpOk: Bool
+    let mtuText: String
+    let recommendedMtu: Int?
+    let carrierText: String
+    let carrierProfile: CarrierProfileInfo?
+    let latencyMs: Int?
 }
 
 /// Zero-buffer streaming speedtest: counts incoming chunk bytes and discards buffers immediately (0 MB RAM spike).
@@ -112,7 +129,7 @@ final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
         let newSession = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.5", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
 
         let dataTask = newSession.dataTask(with: req)
 
@@ -463,6 +480,161 @@ enum NetworkChecker {
 
     // MARK: - 4G Bug Host & Cloudflare Clean IP Scanner (v5.5)
 
+    // MARK: - v5.6 One-Tap Diagnostics, Carrier Detection & Blocklist Downloader
+
+    static func detectCarrierOperator(rawIsp: String) -> String {
+        var names: [String] = []
+        let info = CTTelephonyNetworkInfo()
+        if let providers = info.serviceSubscriberCellularProviders {
+            for (_, carrier) in providers {
+                if let n = carrier.carrierName, !n.isEmpty { names.append(n) }
+            }
+        }
+        if names.isEmpty, let cur = info.serviceCurrentRadioAccessTechnology {
+            _ = cur
+        }
+        if !rawIsp.isEmpty { names.append(rawIsp) }
+        return names.joined(separator: " / ")
+    }
+
+    static func checkIpv6Leak(isVpnConnected: Bool, completion: @escaping (String, Bool) -> Void) {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.8
+        cfg.timeoutIntervalForResource = 3.2
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: cfg)
+        guard let url = URL(string: "https://api6.ipify.org") else {
+            DispatchQueue.main.async { completion("✓ Không phát hiện rò rỉ IPv6", false) }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.8
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        session.dataTask(with: req) { data, _, _ in
+            session.finishTasksAndInvalidate()
+            let ip6 = data.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if ip6.contains(":") {
+                let leaking = isVpnConnected
+                let msg = leaking ? "⚠ Rò rỉ IPv6: \(ip6)" : "ℹ IPv6 mạng thường: \(ip6)"
+                DispatchQueue.main.async { completion(msg, leaking) }
+            } else {
+                DispatchQueue.main.async { completion("✓ IPv6 an toàn (không rò rỉ)", false) }
+            }
+        }.resume()
+    }
+
+    static func runFullDiagnostics(
+        isVpnConnected: Bool,
+        routingMode: RoutingMode,
+        completion: @escaping (FullDiagnosticsSummary) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let group = DispatchGroup()
+            var ipv4Text = "Không lấy được IPv4"
+            var ipv6Text = "✓ IPv6 an toàn"
+            var ipv6Leak = false
+            var dnsText = "Không xác định DNS"
+            var dnsSafe = false
+            var udpText = "✕ UDP không thông"
+            var udpOk = false
+            var mtuText = "Chưa dò được MTU"
+            var recMtu: Int? = nil
+            var carrierText = "Chưa nhận diện được nhà mạng"
+            var carrierProfile: CarrierProfileInfo? = nil
+            var latencyMs: Int? = nil
+
+            group.enter()
+            fetchPublicIp { result in
+                if case .success(let info) = result {
+                    ipv4Text = "\(info.ip) • \(info.country)"
+                    let op = detectCarrierOperator(rawIsp: info.isp)
+                    if !op.isEmpty {
+                        carrierText = op
+                        carrierProfile = CarrierProfileDetector.detect(ispOrOperator: op)
+                    }
+                }
+                group.leave()
+            }
+
+            group.enter()
+            checkIpv6Leak(isVpnConnected: isVpnConnected) { msg, leaking in
+                ipv6Text = msg
+                ipv6Leak = leaking
+                group.leave()
+            }
+
+            group.enter()
+            checkDnsLeakAndUdp(isVpnConnected: isVpnConnected, routingMode: routingMode) { summary in
+                dnsText = summary.dnsResolverText
+                dnsSafe = summary.isDnsSafe
+                udpText = summary.udpStatusText
+                udpOk = summary.isUdpOk
+                group.leave()
+            }
+
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                if let mtuRes = NetworkDiagnostics.probePathMtu() {
+                    recMtu = mtuRes.recommendedTunMtu
+                    mtuText = "MTU đường truyền ~\(mtuRes.detectedMtu) → khuyến nghị TUN \(mtuRes.recommendedTunMtu)"
+                }
+                group.leave()
+            }
+
+            group.enter()
+            measureTcpPing(host: "1.1.1.1", port: 443, timeout: 2.5) { ms in
+                latencyMs = ms
+                group.leave()
+            }
+
+            group.notify(queue: .main) {
+                completion(FullDiagnosticsSummary(
+                    ipv4: ipv4Text,
+                    ipv6Status: ipv6Text,
+                    isIpv6Leaking: ipv6Leak,
+                    dnsResolverText: dnsText,
+                    isDnsSafe: dnsSafe,
+                    udpStatusText: udpText,
+                    isUdpOk: udpOk,
+                    mtuText: mtuText,
+                    recommendedMtu: recMtu,
+                    carrierText: carrierText,
+                    carrierProfile: carrierProfile,
+                    latencyMs: latencyMs
+                ))
+            }
+        }
+    }
+
+    static func fetchBlocklistFromURL(_ urlString: String, completion: @escaping (Result<(rules: [String], raw: String), Error>) -> Void) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), url.scheme?.lowercased().hasPrefix("http") == true else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 41, userInfo: [NSLocalizedDescriptionKey: "URL danh sách chặn không hợp lệ"])))
+            }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12.0
+        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            guard let data = data, data.count < 1_500_000, let raw = String(data: data, encoding: .utf8) else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: 42, userInfo: [NSLocalizedDescriptionKey: "Không đọc được danh sách chặn hoặc file quá lớn"])))
+                }
+                return
+            }
+            let rules = NetworkDiagnostics.parseHostsBlocklist(raw)
+            DispatchQueue.main.async {
+                completion(.success((rules: rules, raw: raw)))
+            }
+        }.resume()
+    }
+
     static let defaultVnBugHosts: [(host: String, tag: String)] = [
         ("www.speedtest.com", "Speedtest"),
         ("m.tiktok.com", "TikTok"),
@@ -680,7 +852,7 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.5", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,
@@ -875,6 +1047,186 @@ enum NetworkChecker {
             }.resume()
         }
 
-        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.2", allowClashRetry: true)
+        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.7", allowClashRetry: true)
+    }
+
+    // MARK: - v5.7 Cloudflare WARP 1-Tap Generator & YouTube Music Data API v3
+
+    static func generateCloudflareWarpProfile(completion: @escaping (Result<SavedProxyProfile, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let privKey = Curve25519.KeyAgreement.PrivateKey()
+            let privB64 = privKey.rawRepresentation.base64EncodedString()
+            let pubB64 = privKey.publicKey.rawRepresentation.base64EncodedString()
+
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let tosStr = iso.string(from: Date())
+
+            guard let url = URL(string: "https://api.cloudflareclient.com/v0a2158/reg") else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: 70, userInfo: [NSLocalizedDescriptionKey: "URL WARP không hợp lệ"])))
+                }
+                return
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 12.0
+            req.setValue("application/json; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("okhttp/3.12.1", forHTTPHeaderField: "User-Agent")
+            let bodyDict: [String: Any] = [
+                "key": pubB64,
+                "install_id": "",
+                "fcm_token": "",
+                "tos": tosStr,
+                "model": "PC",
+                "type": "Android",
+                "locale": "en_US"
+            ]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: bodyDict)
+
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 12.0
+            let session = URLSession(configuration: cfg)
+            session.dataTask(with: req) { data, response, err in
+                session.finishTasksAndInvalidate()
+                if let err = err {
+                    DispatchQueue.main.async { completion(.failure(err)) }
+                    return
+                }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(code),
+                      let data = data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let cfCfg = root["config"] as? [String: Any] else {
+                    DispatchQueue.main.async {
+                        completion(.failure(NSError(domain: "com.proxyan.client", code: 71, userInfo: [NSLocalizedDescriptionKey: "Cloudflare WARP từ chối đăng ký (HTTP \(code)). Hãy thử lại sau."])))
+                    }
+                    return
+                }
+                let iface = cfCfg["interface"] as? [String: Any]
+                let addrs = iface?["addresses"] as? [String: Any]
+                let v4 = (addrs?["v4"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "172.16.0.2"
+                let peers = cfCfg["peers"] as? [[String: Any]]
+                let peer0 = peers?.first
+                let peerPub = (peer0?["public_key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+                let endpointHostRaw = ((peer0?["endpoint"] as? [String: Any])?["host"] as? String) ?? "engage.cloudflareclient.com:2408"
+                let hostParts = endpointHostRaw.split(separator: ":")
+                let host = hostParts.first.map(String.init) ?? "engage.cloudflareclient.com"
+                let port = (hostParts.count >= 2 ? Int(hostParts[1]) : nil) ?? 2408
+
+                var reservedParam = ""
+                if let clientId = cfCfg["client_id"] as? String,
+                   let cidData = Data(base64Encoded: clientId),
+                   cidData.count >= 3 {
+                    reservedParam = "&reserved=\(cidData[0]),\(cidData[1]),\(cidData[2])"
+                }
+
+                var allowed = CharacterSet.urlQueryAllowed
+                allowed.remove(charactersIn: "+/=&?")
+                let encPriv = privB64.addingPercentEncoding(withAllowedCharacters: allowed) ?? privB64
+                let encPub = peerPub.addingPercentEncoding(withAllowedCharacters: allowed) ?? peerPub
+                let wgUri = "wireguard://\(encPriv)@\(host):\(port)?publickey=\(encPub)&address=\(v4)/32&mtu=1280\(reservedParam)#Cloudflare%20WARP"
+
+                let prof = SavedProxyProfile(
+                    name: "☁️ Cloudflare WARP (Free)",
+                    config: ProxyConfigModel(
+                        protocolType: .wireguard,
+                        rawUri: wgUri,
+                        host: host,
+                        port: port
+                    )
+                )
+                DispatchQueue.main.async { completion(.success(prof)) }
+            }.resume()
+        }
+    }
+
+    static func fetchYoutubeMusic(
+        apiKey: String,
+        query: String?,
+        completion: @escaping (Result<[MusicTrack], Error>) -> Void
+    ) {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 80, userInfo: [NSLocalizedDescriptionKey: "Chưa nhập YouTube Data API v3 Key."])))
+            }
+            return
+        }
+        let qTrim = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var comps: URLComponents?
+        if qTrim.isEmpty {
+            comps = URLComponents(string: "https://www.googleapis.com/youtube/v3/videos")
+            comps?.queryItems = [
+                URLQueryItem(name: "part", value: "snippet"),
+                URLQueryItem(name: "chart", value: "mostPopular"),
+                URLQueryItem(name: "videoCategoryId", value: "10"),
+                URLQueryItem(name: "regionCode", value: "VN"),
+                URLQueryItem(name: "maxResults", value: "20"),
+                URLQueryItem(name: "key", value: key)
+            ]
+        } else {
+            comps = URLComponents(string: "https://www.googleapis.com/youtube/v3/search")
+            comps?.queryItems = [
+                URLQueryItem(name: "part", value: "snippet"),
+                URLQueryItem(name: "type", value: "video"),
+                URLQueryItem(name: "videoCategoryId", value: "10"),
+                URLQueryItem(name: "maxResults", value: "20"),
+                URLQueryItem(name: "q", value: qTrim),
+                URLQueryItem(name: "key", value: key)
+            ]
+        }
+        guard let url = comps?.url else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 81, userInfo: [NSLocalizedDescriptionKey: "URL tìm kiếm YouTube không hợp lệ."])))
+            }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10.0
+        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: 82, userInfo: [NSLocalizedDescriptionKey: "Không đọc được phản hồi YouTube API (HTTP \(code))."])))
+                }
+                return
+            }
+            if let errObj = json["error"] as? [String: Any],
+               let msg = errObj["message"] as? String {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: code, userInfo: [NSLocalizedDescriptionKey: "YouTube API: \(msg)"])))
+                }
+                return
+            }
+            let items = json["items"] as? [[String: Any]] ?? []
+            var tracks: [MusicTrack] = []
+            for item in items {
+                let vid: String
+                if let idStr = item["id"] as? String {
+                    vid = idStr
+                } else if let idDict = item["id"] as? [String: Any], let v = idDict["videoId"] as? String {
+                    vid = v
+                } else { continue }
+                guard !vid.isEmpty, let snip = item["snippet"] as? [String: Any] else { continue }
+                let rawTitle = (snip["title"] as? String) ?? "Bài hát"
+                let title = rawTitle
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .replacingOccurrences(of: "&quot;", with: "\"")
+                    .replacingOccurrences(of: "&#39;", with: "'")
+                let channel = (snip["channelTitle"] as? String) ?? "YouTube Music"
+                let thumbs = snip["thumbnails"] as? [String: Any]
+                let med = (thumbs?["medium"] as? [String: Any])?["url"] as? String
+                    ?? (thumbs?["default"] as? [String: Any])?["url"] as? String ?? ""
+                tracks.append(MusicTrack(videoId: vid, title: title, channel: channel, thumbnailUrl: med, streamUrl: "", isLiveRadio: false))
+            }
+            DispatchQueue.main.async { completion(.success(tracks)) }
+        }.resume()
     }
 }

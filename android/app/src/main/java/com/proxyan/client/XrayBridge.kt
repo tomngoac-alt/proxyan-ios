@@ -61,6 +61,177 @@ object XrayBridge {
         "domain:ambientdigitalgroup.com"
     )
 
+    private val aggressiveAdBlocklist = listOf(
+        "domain:googletagmanager.com",
+        "domain:google-analytics.com",
+        "domain:analytics.google.com",
+        "domain:ssl.google-analytics.com",
+        "domain:stats.g.doubleclick.net",
+        "domain:adservice.google.com.vn",
+        "domain:pagead2.googlesyndication.com",
+        "domain:tpc.googlesyndication.com",
+        "domain:syndication.twitter.com",
+        "domain:ads.twitter.com",
+        "domain:an.facebook.com",
+        "domain:connect.facebook.net",
+        "domain:ads.facebook.com",
+        "domain:ads.linkedin.com",
+        "domain:ads.pinterest.com",
+        "domain:ads.tiktok.com",
+        "domain:analytics.tiktok.com",
+        "domain:log-api.tiktok.com",
+        "domain:mon.tiktokv.com",
+        "domain:applog.musical.ly",
+        "domain:ads.bing.com",
+        "domain:ads.yahoo.com",
+        "domain:advertising.com",
+        "domain:adtechus.com",
+        "domain:pubmatic.com",
+        "domain:rubiconproject.com",
+        "domain:openx.net",
+        "domain:casalemedia.com",
+        "domain:indexww.com",
+        "domain:33across.com",
+        "domain:sharethrough.com",
+        "domain:spotxchange.com",
+        "domain:teads.tv",
+        "domain:smartadserver.com",
+        "domain:adform.net",
+        "domain:flashtalking.com",
+        "domain:serving-sys.com",
+        "domain:advertising.yahoo.com",
+        "domain:adsafeprotected.com",
+        "domain:moatads.com",
+        "domain:doubleverify.com",
+        "domain:quantserve.com",
+        "domain:quantcount.com",
+        "domain:bluekai.com",
+        "domain:demdex.net",
+        "domain:omtrdc.net",
+        "domain:everesttech.net",
+        "domain:krxd.net",
+        "domain:adsrvr.org",
+        "domain:mathtag.com",
+        "domain:simpli.fi",
+        "domain:turn.com",
+        "domain:tapad.com",
+        "domain:zedo.com",
+        "domain:adroll.com",
+        "domain:bidswitch.net",
+        "domain:contextweb.com",
+        "domain:gumgum.com",
+        "domain:lijit.com",
+        "domain:media.net",
+        "domain:mgid.com",
+        "domain:revcontent.com",
+        "domain:zergnet.com",
+        "domain:bidvertiser.com",
+        "domain:adcash.com",
+        "domain:adsterra.com",
+        "domain:clickadu.com",
+        "domain:hilltopads.net",
+        "domain:trafficjunky.net",
+        "domain:trafficstars.com",
+        "domain:exoclick.com",
+        "domain:ad-maven.com",
+        "domain:popcash.net",
+        "domain:adf.ly",
+        "domain:shorte.st",
+        "domain:ouo.io",
+        "domain:criteo.net",
+        "domain:criteo.com",
+        "domain:metrika.yandex.ru",
+        "domain:an.yandex.ru",
+        "domain:ads.yandex.com",
+        "domain:mc.yandex.ru",
+        "domain:applovin.com",
+        "domain:applvn.com",
+        "domain:adjust.com",
+        "domain:appsflyer.com",
+        "domain:kochava.com",
+        "domain:branch.io",
+        "domain:singular.net",
+        "domain:tenjin.io",
+        "domain:amplitude.com",
+        "domain:mixpanel.com",
+        "domain:segment.com",
+        "domain:segment.io",
+        "domain:braze.com",
+        "domain:appboy.com",
+        "domain:onesignal.com",
+        "domain:urbanairship.com",
+        "domain:flurry.com",
+        "domain:yahoo-mbflurry.com",
+        "domain:crashlytics.com",
+        "domain:firebase-settings.crashlytics.com",
+        "domain:settings.crashlytics.com",
+        "domain:app-measurement.com",
+        "domain:firebaselogging.googleapis.com",
+        "domain:adtrace.io",
+        "domain:adsmoloco.com",
+        "domain:inmobi.com",
+        "domain:smaato.net",
+        "domain:startappservice.com",
+        "domain:tapjoy.com",
+        "domain:vungle.net",
+        "domain:supersonicads.com",
+        "domain:fyber.com",
+        "domain:inner-active.mobi",
+        "domain:aerserv.com",
+        "domain:adcolony.com",
+        "domain:adcolony.com.vn",
+        "domain:mobilecore.com",
+        "domain:inmobia.io",
+        "domain:phunware.com",
+        "domain:millennialmedia.com",
+        "domain:mydas.mobi",
+        "domain:adflex.vn",
+        "domain:adsplay.net",
+        "domain:advertisingvietnam.com",
+        "domain:eclickads.com",
+        "domain:ads.nghenhinvietnam.vn",
+        "domain:ambientdigital.com.vn",
+        "domain:admatrix.vn",
+        "domain:media247.vn",
+        "domain:cleverads.vn",
+        "domain:adskeeper.co.uk",
+        "domain:mgid.com.vn",
+        "domain:oclasrv.com",
+        "domain:onclickads.net",
+        "domain:onclkds.com",
+        "domain:popmyads.com",
+        "domain:gainmoneyfast.com",
+        "domain:pushnami.com",
+        "domain:pushcrew.com",
+        "domain:vwo.com",
+        "domain:optimizely.com",
+        "domain:hotjar.com",
+        "domain:mouseflow.com",
+        "domain:fullstory.com",
+        "domain:inspectlet.com",
+        "domain:clarity.ms",
+        "domain:newrelic.com",
+        "domain:datadoghq.com",
+        "domain:bugsnag.com",
+        "domain:sentry-cdn.com",
+        "domain:coinhive.com",
+        "domain:coin-hive.com",
+        "domain:cryptoloot.pro",
+        "domain:webminepool.com",
+        "domain:minero.cc",
+        "domain:adfoc.us",
+        "domain:linkbucks.com",
+        "domain:efreedom.top",
+        "domain:androidads.net",
+        "domain:androidpornads.com",
+        "domain:adulthubads.com",
+        "domain:trafficbank.net",
+        "domain:clksite.com",
+        "domain:juicyads.com",
+        "domain:adultforce.com",
+        "domain:xmlporn.com"
+    )
+
     private val vnDirectDomainRules = listOf(
         "domain:vn",
         "domain:zalo.me",
@@ -83,6 +254,58 @@ object XrayBridge {
         "domain:garenanow.com",
         "domain:vnggames.com",
         "domain:zingplay.com"
+    )
+
+    // v5.7 Multi-Node Service Routing domain sets
+    val aiServiceDomains = listOf(
+        "domain:openai.com",
+        "domain:chatgpt.com",
+        "domain:oaistatic.com",
+        "domain:oaiusercontent.com",
+        "domain:anthropic.com",
+        "domain:claude.ai",
+        "domain:gemini.google.com",
+        "domain:generativelanguage.googleapis.com",
+        "domain:aistudio.google.com",
+        "domain:perplexity.ai",
+        "domain:copilot.microsoft.com",
+        "domain:grok.com",
+        "domain:x.ai"
+    )
+
+    val mediaServiceDomains = listOf(
+        "domain:youtube.com",
+        "domain:youtu.be",
+        "domain:googlevideo.com",
+        "domain:ytimg.com",
+        "domain:ggpht.com",
+        "domain:tiktok.com",
+        "domain:tiktokv.com",
+        "domain:tiktokcdn.com",
+        "domain:musical.ly",
+        "domain:netflix.com",
+        "domain:nflxvideo.net",
+        "domain:nflxso.net",
+        "domain:spotify.com",
+        "domain:scdn.co"
+    )
+
+    val socialServiceDomains = listOf(
+        "domain:telegram.org",
+        "domain:t.me",
+        "domain:tdesktop.com",
+        "domain:discord.com",
+        "domain:discord.gg",
+        "domain:discordapp.com",
+        "domain:discordapp.net",
+        "domain:facebook.com",
+        "domain:fbcdn.net",
+        "domain:instagram.com",
+        "domain:cdninstagram.com",
+        "domain:x.com",
+        "domain:twitter.com",
+        "domain:twimg.com",
+        "domain:reddit.com"
     )
 
     const val iosAndroidUpdateBlockDomains =
@@ -270,7 +493,7 @@ object XrayBridge {
             .filter { it.isNotEmpty() }
     }
 
-    fun buildRemoteDohServers(raw: String): List<String> {
+    fun buildRemoteDohServers(raw: String, mode: DnsPrivacyMode = DnsPrivacyMode.AUTO): List<String> {
         val cleaned = raw.split(Regex("[,;\\n\\r]+")).map { it.trim() }.filter { it.isNotEmpty() }
         val source = if (cleaned.isEmpty()) listOf("1.1.1.1", "8.8.8.8") else cleaned
         val dohMap = mapOf(
@@ -280,19 +503,68 @@ object XrayBridge {
             "8.8.8.8" to "https://8.8.8.8/dns-query",
             "8.8.4.4" to "https://8.8.4.4/dns-query",
             "9.9.9.9" to "https://9.9.9.9/dns-query",
-            "149.112.112.112" to "https://149.112.112.112/dns-query"
+            "149.112.112.112" to "https://149.112.112.112/dns-query",
+            "94.140.14.14" to "https://dns.adguard-dns.com/dns-query",
+            "94.140.15.15" to "https://dns.adguard-dns.com/dns-query"
         )
+        val doqMap = mapOf(
+            "1.1.1.1" to "quic+local://1.1.1.1",
+            "1.0.0.1" to "quic+local://1.0.0.1",
+            "8.8.8.8" to "quic+local://8.8.8.8",
+            "8.8.4.4" to "quic+local://8.8.4.4",
+            "9.9.9.9" to "quic+local://9.9.9.9",
+            "149.112.112.112" to "quic+local://149.112.112.112"
+        )
+
+        fun extractHost(srv: String): String {
+            var s = srv.trim().lowercase(Locale.US)
+            val schemeIdx = s.indexOf("://")
+            if (schemeIdx >= 0) s = s.substring(schemeIdx + 3)
+            val slash = s.indexOf('/')
+            if (slash >= 0) s = s.substring(0, slash)
+            if (!s.contains("[")) {
+                val colon = s.indexOf(':')
+                if (colon >= 0) s = s.substring(0, colon)
+            }
+            return s.trim('[', ']', ' ')
+        }
+
         val result = mutableListOf<String>()
         for (srv in source) {
             val lower = srv.lowercase(Locale.US)
-            if (lower.startsWith("https://") || lower.startsWith("tcp://") || lower.startsWith("udp://")) {
-                if (!result.contains(srv)) result.add(srv)
-            } else if (dohMap.containsKey(lower)) {
-                val mapped = dohMap[lower]!!
-                if (!result.contains(mapped)) result.add(mapped)
-            } else {
-                val clean = lower.replace("udp+local://", "").replace("udp://", "")
-                if (!result.contains(clean)) result.add(clean)
+            val cleanHost = extractHost(srv)
+            when (mode) {
+                DnsPrivacyMode.PLAIN -> {
+                    val target = cleanHost.ifEmpty { srv }
+                    if (!result.contains(target)) result.add(target)
+                }
+                DnsPrivacyMode.DOQ -> {
+                    if (lower.startsWith("quic+local://") || lower.startsWith("quic://")) {
+                        if (!result.contains(srv)) result.add(srv)
+                    } else {
+                        val mapped = doqMap[cleanHost] ?: if (cleanHost.isNotEmpty()) "quic+local://$cleanHost" else ""
+                        if (mapped.isNotEmpty() && !result.contains(mapped)) result.add(mapped)
+                    }
+                }
+                DnsPrivacyMode.DOH -> {
+                    if (lower.startsWith("https://") || lower.startsWith("https+local://")) {
+                        if (!result.contains(srv)) result.add(srv)
+                    } else {
+                        val mapped = dohMap[cleanHost] ?: if (cleanHost.isNotEmpty()) "https://$cleanHost/dns-query" else ""
+                        if (mapped.isNotEmpty() && !result.contains(mapped)) result.add(mapped)
+                    }
+                }
+                DnsPrivacyMode.AUTO -> {
+                    if (lower.startsWith("https://") || lower.startsWith("tcp://") || lower.startsWith("udp://") || lower.startsWith("quic+local://")) {
+                        if (!result.contains(srv)) result.add(srv)
+                    } else if (dohMap.containsKey(lower)) {
+                        val mapped = dohMap[lower]!!
+                        if (!result.contains(mapped)) result.add(mapped)
+                    } else {
+                        val clean = lower.replace("udp+local://", "").replace("udp://", "")
+                        if (!result.contains(clean)) result.add(clean)
+                    }
+                }
             }
         }
         return if (result.isEmpty()) listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query") else result
@@ -460,7 +732,8 @@ object XrayBridge {
         rawShareLink: String = "",
         fallbackHost: String = "",
         nodeSpoofSni: String = "",
-        cfg: ProxyConfigModel
+        cfg: ProxyConfigModel,
+        gamingMode: Boolean = false
     ) {
         val proto = proxyOutbound.optString("protocol", "").lowercase(Locale.US)
         val streamSettings = proxyOutbound.optJSONObject("streamSettings")?.let { deepCopy(it) } ?: JSONObject()
@@ -672,11 +945,12 @@ object XrayBridge {
             }
         }
 
-        // 6. TCP keepalive tuning
+        // 6. TCP keepalive tuning (gamingMode boosts responsiveness / lower dead-socket idle)
         val sockopt = streamSettings.optJSONObject("sockopt")?.let { deepCopy(it) } ?: JSONObject()
         sockopt.put("tcpNoDelay", true)
-        sockopt.put("tcpKeepAliveIdle", 45)
-        sockopt.put("tcpKeepAliveInterval", 15)
+        sockopt.put("tcpKeepAliveIdle", if (gamingMode) 15 else 45)
+        sockopt.put("tcpKeepAliveInterval", if (gamingMode) 5 else 15)
+        if (gamingMode) sockopt.put("tcpFastOpen", true)
         streamSettings.put("sockopt", sockopt)
 
         proxyOutbound.put("streamSettings", streamSettings)
@@ -697,7 +971,7 @@ object XrayBridge {
                 proxyOutbound.put("mux", JSONObject().apply {
                     put("enabled", true)
                     put("concurrency", if (hasVisionFlow) -1 else safeConc)
-                    put("xudpConcurrency", safeConc)
+                    put("xudpConcurrency", if (gamingMode) minOf(safeConc, 4) else safeConc)
                     put("xudpProxyUDP443", "allow")
                 })
             }
@@ -747,7 +1021,10 @@ object XrayBridge {
         socksPort: Int = 10808,
         bootstrapHost: String? = null,
         bootstrapIPs: List<String> = emptyList(),
-        isIPv6OnlyServer: Boolean = false
+        isIPv6OnlyServer: Boolean = false,
+        allProfiles: List<SavedProxyProfile> = emptyList(),
+        extraBootstrapHosts: Map<String, List<String>> = emptyMap(),
+        trafficAccessLogPath: String? = null
     ): Result<String> {
         val proxyOutbound = resolveProxyOutbound(cfg).getOrElse { e ->
             return Result.failure(IllegalStateException(e.localizedMessage ?: "Lỗi phân tích cấu hình"))
@@ -759,8 +1036,16 @@ object XrayBridge {
             rawShareLink = cfg.rawUri,
             fallbackHost = bootstrapHost ?: cfg.host,
             nodeSpoofSni = cfg.nodeSpoofSni,
-            cfg = cfg
+            cfg = cfg,
+            gamingMode = cfg.gamingMode
         )
+
+        val sniffOverrides = JSONArray().apply {
+            put("http")
+            put("tls")
+            put("quic")
+            if (cfg.enableFakeDns) put("fakedns")
+        }
 
         val inboundTag: String
         val inbound: JSONObject
@@ -772,7 +1057,7 @@ object XrayBridge {
                 put("settings", JSONObject().put("mtu", cfg.mtu.coerceIn(1280, 9000)))
                 put("sniffing", JSONObject().apply {
                     put("enabled", true)
-                    put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    put("destOverride", deepCopyArr(sniffOverrides))
                     put("routeOnly", false)
                 })
             }
@@ -789,7 +1074,7 @@ object XrayBridge {
                 })
                 put("sniffing", JSONObject().apply {
                     put("enabled", true)
-                    put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    put("destOverride", deepCopyArr(sniffOverrides))
                     put("routeOnly", false)
                 })
             }
@@ -811,7 +1096,7 @@ object XrayBridge {
                 })
                 put("sniffing", JSONObject().apply {
                     put("enabled", true)
-                    put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    put("destOverride", deepCopyArr(sniffOverrides))
                     put("routeOnly", false)
                 })
             })
@@ -828,7 +1113,7 @@ object XrayBridge {
                     })
                     put("sniffing", JSONObject().apply {
                         put("enabled", true)
-                        put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                        put("destOverride", deepCopyArr(sniffOverrides))
                         put("routeOnly", false)
                     })
                 })
@@ -837,7 +1122,67 @@ object XrayBridge {
         }
 
         val outbounds = JSONArray()
+        val extraServiceRules = mutableListOf<JSONObject>()
+
+        val profileList = allProfiles.ifEmpty {
+            try { SharedStore.loadProfiles() } catch (_: Throwable) { emptyList() }
+        }
+        fun findProfile(id: String): SavedProxyProfile? {
+            val clean = id.trim()
+            if (clean.isEmpty()) return null
+            return profileList.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        }
+        fun buildSecondaryOutbound(prof: SavedProxyProfile, tag: String): JSONObject? {
+            val ob = resolveProxyOutbound(prof.config).getOrNull() ?: return null
+            ob.put("tag", tag)
+            if (prof.config.protocolType.usesXrayCore) {
+                tuneAndApplyMagicDpi(
+                    proxyOutbound = ob,
+                    rawShareLink = prof.config.rawUri,
+                    fallbackHost = prof.config.host,
+                    nodeSpoofSni = prof.config.nodeSpoofSni,
+                    cfg = cfg,
+                    gamingMode = cfg.gamingMode
+                )
+            }
+            return ob
+        }
+
+        // v5.7 Proxy Chain (2-hop Entry -> Exit)
+        var chainEntryOb: JSONObject? = null
+        if (cfg.chainEnabled && cfg.chainEntryProfileId.isNotBlank()) {
+            val entryProf = findProfile(cfg.chainEntryProfileId)
+            if (entryProf != null && (entryProf.config.rawUri != cfg.rawUri || entryProf.config.host != cfg.host)) {
+                val built = buildSecondaryOutbound(entryProf, "chain-entry")
+                if (built != null) {
+                    proxyOutbound.put("proxySettings", JSONObject().put("tag", "chain-entry"))
+                    chainEntryOb = built
+                }
+            }
+        }
+
         outbounds.put(proxyOutbound)
+        if (chainEntryOb != null) outbounds.put(chainEntryOb)
+
+        // v5.7 Multi-Node Service Routing (AI / Media / Social)
+        if (cfg.serviceRoutingEnabled) {
+            val bindings = listOf(
+                Triple(cfg.serviceAiProfileId, "svc-ai", aiServiceDomains),
+                Triple(cfg.serviceMediaProfileId, "svc-media", mediaServiceDomains),
+                Triple(cfg.serviceSocialProfileId, "svc-social", socialServiceDomains)
+            )
+            for ((pid, tag, doms) in bindings) {
+                val prof = findProfile(pid) ?: continue
+                val built = buildSecondaryOutbound(prof, tag) ?: continue
+                outbounds.put(built)
+                extraServiceRules.add(JSONObject().apply {
+                    put("type", "field")
+                    put("domain", toJsonArray(doms))
+                    put("outboundTag", tag)
+                })
+            }
+        }
+
         outbounds.put(JSONObject().apply {
             put("tag", "direct")
             put("protocol", "freedom")
@@ -856,12 +1201,40 @@ object XrayBridge {
 
         val rules = JSONArray()
 
+        // 0. Whitelist (allowDomains) ALWAYS direct, even if matched by adblock/blocklist
+        val (allowedDoms, allowedIps) = parseSmartRoutingTargets(splitDomainInput(cfg.allowDomains))
+        if (allowedDoms.isNotEmpty()) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("domain", toJsonArray(allowedDoms))
+                put("outboundTag", "direct")
+            })
+        }
+        if (allowedIps.isNotEmpty()) {
+            rules.put(JSONObject().apply {
+                put("type", "field")
+                put("ip", toJsonArray(allowedIps))
+                put("outboundTag", "direct")
+            })
+        }
+
         val (blockedDoms, blockedIps) = parseSmartRoutingTargets(splitDomainInput(cfg.blockedDomains))
         val combinedBlocked = blockedDoms.toMutableList()
-        if (cfg.blockAds) {
+        if (cfg.adBlockLevel != AdBlockLevel.OFF) {
             for (adRule in adDomainBlocklist) {
                 if (!combinedBlocked.contains(adRule)) combinedBlocked.add(adRule)
             }
+            if (cfg.adBlockLevel == AdBlockLevel.AGGRESSIVE) {
+                for (adRule in aggressiveAdBlocklist) {
+                    if (!combinedBlocked.contains(adRule)) combinedBlocked.add(adRule)
+                }
+            }
+        }
+        try {
+            for (customRule in NetworkDiagnostics.parseHostsBlocklist(SharedStore.loadCustomBlocklist())) {
+                if (!combinedBlocked.contains(customRule)) combinedBlocked.add(customRule)
+            }
+        } catch (_: Throwable) {
         }
         if (combinedBlocked.isNotEmpty()) {
             rules.put(JSONObject().apply {
@@ -944,25 +1317,58 @@ object XrayBridge {
             })
         }
 
+        for (svcRule in extraServiceRules) {
+            rules.put(svcRule)
+        }
+
+        val remoteDnsBase = buildRemoteDohServers(cfg.dnsServer, cfg.dnsPrivacyMode)
+        val remoteDns = if (cfg.enableFakeDns) listOf("fakedns") + remoteDnsBase else remoteDnsBase
         val dns = JSONObject().apply {
-            put("servers", toJsonArray(buildRemoteDohServers(cfg.dnsServer)))
+            put("servers", toJsonArray(remoteDns))
             put("queryStrategy", domainStrategy)
             put("enableParallelQuery", true)
+            val hostsObj = JSONObject()
             val cleanBootHost = bootstrapHost?.trim()?.trim('[', ']') ?: ""
             if (cleanBootHost.isNotEmpty() && bootstrapIPs.isNotEmpty() && !NetworkDiagnostics.isRawIPAddress(cleanBootHost)) {
-                put("hosts", JSONObject().put(cleanBootHost, toJsonArray(bootstrapIPs)))
+                hostsObj.put(cleanBootHost, toJsonArray(bootstrapIPs))
+            }
+            for ((h, ips) in extraBootstrapHosts) {
+                val cleanH = h.trim().trim('[', ']', ' ')
+                if (cleanH.isNotEmpty() && ips.isNotEmpty() && !NetworkDiagnostics.isRawIPAddress(cleanH) && !hostsObj.has(cleanH)) {
+                    hostsObj.put(cleanH, toJsonArray(ips))
+                }
+            }
+            if (hostsObj.length() > 0) {
+                put("hosts", hostsObj)
             }
         }
 
+        val policyLevel = if (cfg.gamingMode) JSONObject().apply {
+            put("handshake", 2)
+            put("connIdle", 300)
+            put("uplinkOnly", 0)
+            put("downlinkOnly", 0)
+            put("bufferSize", 4)
+        } else JSONObject().apply {
+            put("handshake", 4)
+            put("connIdle", 180)
+            put("uplinkOnly", 1)
+            put("downlinkOnly", 2)
+            put("bufferSize", 4)
+        }
+
+        val logObj = if (!trafficAccessLogPath.isNullOrBlank()) {
+            JSONObject().apply {
+                put("loglevel", "warning")
+                put("access", trafficAccessLogPath)
+            }
+        } else {
+            JSONObject().put("loglevel", "none")
+        }
+
         val fullConfig = JSONObject().apply {
-            put("log", JSONObject().put("loglevel", "none"))
-            put("policy", JSONObject().put("levels", JSONObject().put("0", JSONObject().apply {
-                put("handshake", 4)
-                put("connIdle", 180)
-                put("uplinkOnly", 1)
-                put("downlinkOnly", 2)
-                put("bufferSize", 4)
-            })))
+            put("log", logObj)
+            put("policy", JSONObject().put("levels", JSONObject().put("0", policyLevel)))
             put("dns", dns)
             put("inbounds", inboundsArr)
             put("outbounds", outbounds)
@@ -970,6 +1376,12 @@ object XrayBridge {
                 put("domainStrategy", "AsIs")
                 put("rules", rules)
             })
+            if (cfg.enableFakeDns) {
+                put("fakedns", JSONObject().apply {
+                    put("ipPool", "198.19.0.0/16")
+                    put("poolSize", 65535)
+                })
+            }
         }
         return Result.success(fullConfig.toString())
     }
@@ -1010,7 +1422,8 @@ object XrayBridge {
                 rawShareLink = link,
                 fallbackHost = itemCfg.host,
                 nodeSpoofSni = itemCfg.nodeSpoofSni,
-                cfg = globalCfg
+                cfg = globalCfg,
+                gamingMode = globalCfg.gamingMode
             )
             val pingCfg = JSONObject().apply {
                 put("log", JSONObject().put("loglevel", "none"))

@@ -55,6 +55,20 @@ final class VPNManager: ObservableObject {
     @Published var isScanningCleanIps: Bool = false
     @Published var cleanIpResults: [ScanCandidateItem] = []
 
+    // v5.6: Diagnostics, MTU Probe, Carrier Detection
+    @Published var isRunningDiagnostics: Bool = false
+    @Published var fullDiagnostics: FullDiagnosticsSummary?
+    @Published var isProbingMtu: Bool = false
+    @Published var mtuProbeResult: (detected: Int, recommended: Int)?
+    @Published var detectedCarrier: CarrierProfileInfo?
+    @Published var detectedCarrierRaw: String = ""
+    @Published var isDownloadingBlocklist: Bool = false
+    @Published var blocklistImportStatus: String = ""
+    // v5.7 state
+    @Published var isGeneratingWarp: Bool = false
+    @Published var isOptimizingSub: Bool = false
+    @Published var trafficRecords: [TrafficRecord] = []
+
     @Published var errorMessage: String?
     @Published var infoBanner: String?
     @Published var lastDisconnectReason: String = "Không có"
@@ -78,6 +92,9 @@ final class VPNManager: ObservableObject {
     private var reconnectFallbackWork: DispatchWorkItem?
     private var ipRetryWork: DispatchWorkItem?
     private let speedTester = DownloadSpeedTester()
+    private var scheduleTimer: Timer?
+    private var lastScheduleActive: Bool?
+    private var didAutoDpiBypassThisSession: Bool = false
 
     init() {
         loadManager()
@@ -138,6 +155,8 @@ final class VPNManager: ObservableObject {
                     self.reconnectFallbackWork?.cancel()
                     self.reconnectFallbackWork = nil
                     self.connect(config: pending)
+                } else if newStatus == .disconnected, oldStatus == .connecting {
+                    self.tryAutoDpiBypassIfNeeded()
                 }
             } else if newStatus == .connecting {
                 self.errorMessage = nil
@@ -153,6 +172,7 @@ final class VPNManager: ObservableObject {
         ipRetryWork?.cancel()
         speedTester.cancel()
         stopStatsPolling()
+        stopScheduleTimer()
     }
 
     private func inspectLastDisconnectError(_ conn: NEVPNConnection) {
@@ -167,6 +187,7 @@ final class VPNManager: ObservableObject {
                             self.errorMessage = "Tunnel ngắt kết nối: \(desc)"
                             SharedStore.appendLog("LỖI Tunnel: \(desc)")
                             self.refreshLogs()
+                            self.tryAutoDpiBypassIfNeeded()
                         }
                     }
                 }
@@ -226,7 +247,10 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    func connect(config: ProxyConfigModel) {
+    func connect(config: ProxyConfigModel, isAutoDpiRetry: Bool = false) {
+        if !isAutoDpiRetry {
+            didAutoDpiBypassThisSession = false
+        }
         SharedStore.saveConfig(config)
         let targetManager = manager ?? NETunnelProviderManager()
         let proto = NETunnelProviderProtocol()
@@ -276,6 +300,20 @@ final class VPNManager: ObservableObject {
                 targetManager.onDemandRules = []
                 targetManager.isOnDemandEnabled = false
             }
+        }
+        // v5.6: Wi-Fi tự bật khi vào SSID chỉ định
+        let autoOnSsids = config.wifiAutoOnSsids
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !autoOnSsids.isEmpty && !targetManager.isOnDemandEnabled {
+            let wifiOn = NEOnDemandRuleConnect()
+            wifiOn.interfaceTypeMatch = .wiFi
+            wifiOn.ssidMatch = autoOnSsids
+            let anyIgnore = NEOnDemandRuleIgnore()
+            anyIgnore.interfaceTypeMatch = .any
+            targetManager.onDemandRules = [wifiOn, anyIgnore]
+            targetManager.isOnDemandEnabled = true
         }
 
         targetManager.saveToPreferences { [weak self] saveErr in
@@ -443,6 +481,271 @@ final class VPNManager: ObservableObject {
                 self.errorMessage = "Không quét được IP Cloudflare nào mở cổng 443."
             } else {
                 self.infoBanner = "⚡ Quét xong: \(items.count) IP sạch Cloudflare (nhanh nhất: \(items[0].target) [\(items[0].tag)] • \(items[0].latencyMs) ms)"
+            }
+        }
+    }
+
+    // MARK: - v5.6 Diagnostics, MTU, Carrier, Auto-DPI, Schedule & Blocklist
+
+    func runFullDiagnostics(routingMode: RoutingMode) {
+        guard !isRunningDiagnostics else { return }
+        isRunningDiagnostics = true
+        NetworkChecker.runFullDiagnostics(isVpnConnected: status == .connected, routingMode: routingMode) { [weak self] summary in
+            guard let self = self else { return }
+            self.isRunningDiagnostics = false
+            self.fullDiagnostics = summary
+            self.detectedCarrierRaw = summary.carrierText
+            self.detectedCarrier = summary.carrierProfile
+            self.infoBanner = "🩺 Đã chẩn đoán xong • \(summary.carrierProfile?.carrierName ?? summary.carrierText)"
+        }
+    }
+
+    func probeMtu() {
+        guard !isProbingMtu else { return }
+        isProbingMtu = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let res = NetworkDiagnostics.probePathMtu()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isProbingMtu = false
+                if let res = res {
+                    self.mtuProbeResult = (detected: res.detectedMtu, recommended: res.recommendedTunMtu)
+                    self.infoBanner = "📡 MTU đường truyền ~\(res.detectedMtu) → khuyến nghị TUN \(res.recommendedTunMtu)"
+                } else {
+                    self.errorMessage = "Không dò được MTU trên mạng hiện tại."
+                }
+            }
+        }
+    }
+
+    func detectCurrentCarrier() {
+        NetworkChecker.fetchPublicIp { [weak self] result in
+            guard let self = self else { return }
+            if case .success(let info) = result {
+                let op = NetworkChecker.detectCarrierOperator(rawIsp: info.isp)
+                let prof = CarrierProfileDetector.detect(ispOrOperator: op)
+                self.detectedCarrierRaw = op.isEmpty ? info.isp : op
+                self.detectedCarrier = prof
+                if let prof = prof {
+                    self.infoBanner = "📡 Nhận diện: \(prof.carrierName) • Gợi ý SNI: \(prof.recommendedSni)"
+                } else if !info.isp.isEmpty {
+                    self.infoBanner = "📡 Nhà mạng: \(info.isp)"
+                }
+            } else {
+                self.errorMessage = "Không nhận diện được nhà mạng (thử lại khi đã có mạng)."
+            }
+        }
+    }
+
+    func applyCarrierSuggestion(onConfig config: inout ProxyConfigModel) {
+        guard let prof = detectedCarrier else {
+            detectCurrentCarrier()
+            return
+        }
+        config.enableSpoofSni = true
+        config.spoofSni = prof.recommendedSni
+        config.spoofMode = .tlsRecordSplit
+        config.enableTlsFragment = true
+        config.fragmentPackets = "tlshello"
+        config.fragmentLength = "50-100"
+        config.fragmentInterval = "10-20"
+        SharedStore.saveConfig(config)
+        if status == .connected || status == .connecting {
+            switchAndReconnect(config: config)
+        }
+        infoBanner = "📡 Đã áp gợi ý \(prof.carrierName): SNI \(prof.recommendedSni) + Anti-DPI"
+    }
+
+    func downloadBlocklist(url: String) {
+        guard !isDownloadingBlocklist else { return }
+        isDownloadingBlocklist = true
+        blocklistImportStatus = "Đang tải danh sách chặn..."
+        NetworkChecker.fetchBlocklistFromURL(url) { [weak self] result in
+            guard let self = self else { return }
+            self.isDownloadingBlocklist = false
+            switch result {
+            case .success(let data):
+                SharedStore.saveCustomBlocklist(data.raw)
+                self.blocklistImportStatus = "✓ Đã nạp \(data.rules.count) tên miền chặn"
+                self.infoBanner = self.blocklistImportStatus
+                if self.status == .connected {
+                    self.switchAndReconnect(config: SharedStore.loadConfig())
+                }
+            case .failure(let err):
+                self.blocklistImportStatus = "✕ Lỗi tải: \(err.localizedDescription)"
+                self.errorMessage = self.blocklistImportStatus
+            }
+        }
+    }
+
+    // MARK: - v5.7 Cloudflare WARP 1-Tap, Batch Sub Optimizer & Live Traffic Inspector
+
+    func generateWarpProfile(onCreated: @escaping (SavedProxyProfile) -> Void) {
+        guard !isGeneratingWarp else { return }
+        isGeneratingWarp = true
+        errorMessage = nil
+        infoBanner = "☁️ Đang tạo khóa Curve25519 & đăng ký Cloudflare WARP..."
+        NetworkChecker.generateCloudflareWarpProfile { [weak self] result in
+            guard let self = self else { return }
+            self.isGeneratingWarp = false
+            switch result {
+            case .success(let prof):
+                self.infoBanner = "☁️ Đã tạo profile Cloudflare WARP (WireGuard) miễn phí!"
+                onCreated(prof)
+            case .failure(let err):
+                self.errorMessage = "Lỗi tạo WARP: \(err.localizedDescription)"
+            }
+        }
+    }
+
+    func optimizeSubscriptionProfiles(
+        _ profiles: [SavedProxyProfile],
+        applyCleanIpToSlowWs: Bool,
+        onComplete: @escaping ([SavedProxyProfile], String) -> Void
+    ) {
+        guard !isOptimizingSub, !profiles.isEmpty else { return }
+        isOptimizingSub = true
+        infoBanner = "⚡ Đang tối ưu \(profiles.count) node (ping song song + lọc chết)..."
+        let cfg = SharedStore.loadConfig()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var delays: [UUID: Int] = [:]
+            let xrayList = profiles.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
+            if !xrayList.isEmpty {
+                let res = XrayBridge.pingBatch(
+                    shareLinks: xrayList.map { $0.config.rawUri },
+                    nodeSpoofSnis: xrayList.map { $0.config.nodeSpoofSni },
+                    timeoutSec: 4,
+                    globalConfig: cfg
+                )
+                for (idx, p) in xrayList.enumerated() where idx < res.count {
+                    delays[p.id] = res[idx] ?? -1
+                }
+            }
+            for p in profiles where !(p.config.protocolType.usesXrayCore && !p.config.rawUri.isEmpty) {
+                let ms = NetworkDiagnostics.probeHttp204ViaProxy(
+                    proxyHost: p.config.host,
+                    proxyPort: p.config.port,
+                    isHttpProxy: p.config.protocolType == .http,
+                    username: p.config.username,
+                    password: p.config.password,
+                    timeoutMs: 3000
+                )
+                delays[p.id] = ms ?? -1
+            }
+
+            var bestCleanIp: String? = nil
+            if applyCleanIpToSlowWs {
+                let sem = DispatchSemaphore(value: 0)
+                NetworkChecker.scanCloudflareCleanIps { items in
+                    bestCleanIp = items.first?.target
+                    sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 8.0)
+            }
+
+            var kept: [SavedProxyProfile] = []
+            var removedDead = 0
+            var cleanIpUpdated = 0
+            for var p in profiles {
+                let ms = delays[p.id] ?? -1
+                if ms <= 0 && !p.isPinned && p.subscriptionId != nil {
+                    removedDead += 1
+                    continue
+                }
+                if applyCleanIpToSlowWs,
+                   let cleanIp = bestCleanIp,
+                   ms > 300,
+                   p.config.protocolType.usesXrayCore,
+                   var fields = XrayNodeInspector.parse(rawUri: p.config.rawUri, fallbackProto: p.config.protocolType),
+                   (fields.network == "ws" || fields.network == "httpupgrade" || fields.network == "xhttp"),
+                   fields.security == "tls" {
+                    let oldHost = fields.host
+                    if !NetworkDiagnostics.isRawIPAddress(oldHost) && !oldHost.isEmpty {
+                        if fields.sni.isEmpty { fields.sni = oldHost }
+                        if fields.wsHost.isEmpty { fields.wsHost = oldHost }
+                    }
+                    fields.host = cleanIp
+                    if let rebuilt = XrayNodeInspector.buildUri(from: fields, customRemark: p.name) {
+                        p.config.rawUri = rebuilt
+                        p.config.host = cleanIp
+                        cleanIpUpdated += 1
+                    }
+                }
+                kept.append(p)
+            }
+            if kept.isEmpty { kept = profiles }
+
+            let summary = "⚡ Tối ưu xong: xóa \(removedDead) node chết" +
+                (cleanIpUpdated > 0 ? ", gắn Clean IP \(bestCleanIp ?? "") cho \(cleanIpUpdated) node WS chậm" : "")
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isOptimizingSub = false
+                for (id, ms) in delays { self.profilePings[id] = ms }
+                self.infoBanner = summary
+                onComplete(kept, summary)
+            }
+        }
+    }
+
+    func refreshTrafficRecords() {
+        trafficRecords = SharedStore.readTrafficRecords(maxItems: 80)
+    }
+
+    func clearTrafficRecords() {
+        SharedStore.clearTrafficRecords()
+        trafficRecords = []
+    }
+
+    private func tryAutoDpiBypassIfNeeded() {
+        guard !didAutoDpiBypassThisSession else { return }
+        let cfg = SharedStore.loadConfig()
+        guard cfg.autoDpiBypass, cfg.protocolType.usesXrayCore, !cfg.rawUri.isEmpty else { return }
+        guard !cfg.enableTlsFragment && !cfg.autoSpoofSni && !cfg.enableSpoofSni else { return }
+        didAutoDpiBypassThisSession = true
+        var upgraded = cfg
+        upgraded.enableTlsFragment = true
+        upgraded.fragmentPackets = "tlshello"
+        upgraded.fragmentLength = "50-100"
+        upgraded.fragmentInterval = "10-20"
+        upgraded.autoSpoofSni = true
+        SharedStore.saveConfig(upgraded)
+        onExternalConfigUpdated?(upgraded)
+        SharedStore.appendLog("🛡 Tự phát hiện chặn DPI → Đã tự bật chống DPI Magic V2Ray và kết nối lại")
+        infoBanner = "🛡 Tự phát hiện chặn DPI → Đã tự bật chống DPI Magic V2Ray"
+        connect(config: upgraded, isAutoDpiRetry: true)
+    }
+
+    func startScheduleTimerIfNeeded() {
+        stopScheduleTimer()
+        let cfg = SharedStore.loadConfig()
+        guard cfg.scheduleEnabled else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            self?.evaluateSchedule()
+        }
+        scheduleTimer = timer
+        evaluateSchedule()
+    }
+
+    private func stopScheduleTimer() {
+        scheduleTimer?.invalidate()
+        scheduleTimer = nil
+    }
+
+    private func evaluateSchedule() {
+        let cfg = SharedStore.loadConfig()
+        guard cfg.scheduleEnabled else { return }
+        let active = NetworkDiagnostics.isCurrentScheduleActive(startMinute: cfg.scheduleStartMinute, endMinute: cfg.scheduleEndMinute)
+        if lastScheduleActive == active { return }
+        lastScheduleActive = active
+        if active {
+            if status == .disconnected {
+                SharedStore.appendLog("⏰ Đến khung giờ hẹn → Tự bật VPN")
+                connect(config: cfg)
+            }
+        } else {
+            if status == .connected || status == .connecting {
+                SharedStore.appendLog("⏰ Hết khung giờ hẹn → Tự tắt VPN")
+                disconnect()
             }
         }
     }

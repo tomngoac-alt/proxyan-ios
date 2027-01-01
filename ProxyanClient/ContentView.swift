@@ -84,6 +84,28 @@ private func mergingUserRules(into target: ProxyConfigModel, from current: Proxy
     next.udpNoiseLength = current.udpNoiseLength
     next.smartAutoVpnMode = current.smartAutoVpnMode
     next.trustedWifiSsids = current.trustedWifiSsids
+    next.wifiAutoOnSsids = current.wifiAutoOnSsids
+    next.carrierAutoProfile = current.carrierAutoProfile
+    next.autoDpiBypass = current.autoDpiBypass
+    next.scheduleEnabled = current.scheduleEnabled
+    next.scheduleStartMinute = current.scheduleStartMinute
+    next.scheduleEndMinute = current.scheduleEndMinute
+    next.dnsPrivacyMode = current.dnsPrivacyMode
+    next.enableFakeDns = current.enableFakeDns
+    next.adBlockLevel = current.adBlockLevel
+    next.allowDomains = current.allowDomains
+    next.hideLogSecrets = current.hideLogSecrets
+    next.gamingMode = current.gamingMode
+    next.smartSleep = current.smartSleep
+    next.perAppMode = current.perAppMode
+    next.perAppPackages = current.perAppPackages
+    next.chainEnabled = current.chainEnabled
+    next.chainEntryProfileId = current.chainEntryProfileId
+    next.serviceRoutingEnabled = current.serviceRoutingEnabled
+    next.serviceAiProfileId = current.serviceAiProfileId
+    next.serviceMediaProfileId = current.serviceMediaProfileId
+    next.serviceSocialProfileId = current.serviceSocialProfileId
+    next.enableTrafficInspector = current.enableTrafficInspector
     return next
 }
 
@@ -145,6 +167,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vpn = VPNManager()
     @StateObject private var updater = UpdateChecker()
+    @StateObject private var appLock = AppLockManager()
+    @StateObject private var music = ProxyanMusicController()
     @State private var config: ProxyConfigModel = SharedStore.loadConfig()
     @State private var profiles: [SavedProxyProfile] = SharedStore.loadProfiles()
     @State private var subGroups: [SubscriptionGroup] = SharedStore.loadSubscriptionGroups()
@@ -244,6 +268,7 @@ struct ContentView: View {
             RoutingTabView(
                 config: $config,
                 vpn: vpn,
+                profiles: profiles,
                 onApplyNow: {
                     vpn.switchAndReconnect(config: config)
                     vpn.infoBanner = "↻ Đang kết nối lại để áp dụng cấu hình mới..."
@@ -253,6 +278,15 @@ struct ContentView: View {
                 },
                 onApplyCleanIp: { cleanIp in
                     applyCleanIpToActiveNode(cleanIp)
+                },
+                onAddProfile: { prof in
+                    profiles.removeAll { $0.name == prof.name && $0.config.protocolType == .wireguard }
+                    profiles.insert(prof, at: 0)
+                    SharedStore.saveProfiles(profiles)
+                },
+                onReplaceProfiles: { updatedList in
+                    profiles = updatedList
+                    SharedStore.saveProfiles(profiles)
                 }
             )
             .tabItem {
@@ -264,6 +298,7 @@ struct ContentView: View {
             SettingsTabView(
                 vpn: vpn,
                 updater: updater,
+                appLock: appLock,
                 config: $config,
                 subGroups: subGroups,
                 xrayVersionText: xrayVersionText,
@@ -279,10 +314,28 @@ struct ContentView: View {
                 Text("Cài đặt")
             }
             .tag(2)
+
+            MusicTabView(music: music)
+            .tabItem {
+                Image(systemName: "music.note")
+                Text("Nhạc")
+            }
+            .tag(3)
         }
         .accentColor(AppTheme.cyanAccent)
+        .overlay {
+            if appLock.isLocked {
+                AppLockOverlayView(lock: appLock)
+                    .transition(.opacity)
+            }
+        }
         .onChange(of: scenePhase) { phase in
             vpn.setForeground(phase == .active)
+            if phase != .active {
+                appLock.lockIfNeeded()
+            } else {
+                vpn.startScheduleTimerIfNeeded()
+            }
         }
         .onOpenURL { url in
             handleIncomingURL(url)
@@ -293,6 +346,7 @@ struct ContentView: View {
             }
             SharedStore.syncWidgetState(config: config)
             reloadProxyanWidgets()
+            vpn.startScheduleTimerIfNeeded()
             updater.checkForUpdates(silent: true)
             DispatchQueue.global(qos: .utility).async {
                 let ver = XrayBridge.xrayVersion()
@@ -2032,9 +2086,85 @@ private struct ServerRowView: View {
 private struct RoutingTabView: View {
     @Binding var config: ProxyConfigModel
     @ObservedObject var vpn: VPNManager
+    let profiles: [SavedProxyProfile]
     let onApplyNow: () -> Void
     let onApplyNodeBugHost: (String) -> Void
     let onApplyCleanIp: (String) -> Void
+    let onAddProfile: (SavedProxyProfile) -> Void
+    let onReplaceProfiles: ([SavedProxyProfile]) -> Void
+    @State private var blocklistURL: String = ""
+    @State private var optimizeWithCleanIp: Bool = false
+
+    private func profileName(for idStr: String) -> String {
+        let clean = idStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let hit = profiles.first(where: { $0.id.uuidString.caseInsensitiveCompare(clean) == .orderedSame }) else {
+            return "Mặc định (Node chính)"
+        }
+        return hit.displayFlagAndName
+    }
+
+    private func addInspectorRule(_ host: String, to target: String) {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        func appendUnique(_ existing: String) -> String {
+            var parts = existing.components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !parts.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
+                parts.append(clean)
+            }
+            return parts.joined(separator: ", ")
+        }
+        switch target {
+        case "allow":
+            config.allowDomains = appendUnique(config.allowDomains)
+            vpn.infoBanner = "✓ Đã thêm \(clean) vào Allowlist"
+        case "direct":
+            config.bypassDomains = appendUnique(config.bypassDomains)
+            vpn.infoBanner = "✓ Đã thêm \(clean) vào Đi thẳng"
+        default:
+            config.blockedDomains = appendUnique(config.blockedDomains)
+            vpn.infoBanner = "✓ Đã thêm \(clean) vào Blocklist"
+        }
+        SharedStore.saveConfig(config)
+    }
+
+    @ViewBuilder
+    private func nodePickerMenu(title: String, selectedId: Binding<String>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(AppTheme.textSub)
+            Spacer()
+            Menu {
+                Button("Mặc định (Không chọn)") {
+                    selectedId.wrappedValue = ""
+                    SharedStore.saveConfig(config)
+                }
+                ForEach(profiles) { item in
+                    Button(item.displayFlagAndName) {
+                        selectedId.wrappedValue = item.id.uuidString
+                        SharedStore.saveConfig(config)
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(profileName(for: selectedId.wrappedValue))
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(AppTheme.cyanAccent)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(AppTheme.cyanAccent)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(AppTheme.pillDark)
+                .cornerRadius(8)
+            }
+        }
+    }
 
     private var hasUnappliedChanges: Bool {
         guard vpn.status == .connected, let running = vpn.activeTunnelConfig else {
@@ -2087,6 +2217,208 @@ private struct RoutingTabView: View {
                         .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.emerald, lineWidth: 1.4))
                         .cornerRadius(14)
                     }
+
+                    // 0. 1-Tap Rule Presets Card (v5.7)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("⚡ PRESET QUY TẮC 1 CHẠM (v5.7)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                            ForEach(RulePreset.allCases) { preset in
+                                Button(action: {
+                                    preset.apply(to: &config)
+                                    SharedStore.saveConfig(config)
+                                    vpn.infoBanner = "✓ Đã áp Preset: \(preset.title)"
+                                }) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(preset.title)
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundColor(.white)
+                                        Text(preset.subtitle)
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(AppTheme.textSub)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(9)
+                                    .background(AppTheme.pillDark)
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(AppTheme.borderDark, lineWidth: 1))
+                                    .cornerRadius(10)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 0B. Cloudflare WARP 1-Tap & Batch Sub Optimizer (v5.7)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("☁️ CLOUDFLARE WARP 1 CHẠM & TỐI ƯU TOÀN BỘ SUB (v5.7)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        Button(action: {
+                            vpn.generateWarpProfile { prof in
+                                onAddProfile(prof)
+                            }
+                        }) {
+                            Text(vpn.isGeneratingWarp ? "⏳ Đang tạo WARP WireGuard..." : "☁️ Tạo profile Cloudflare WARP miễn phí (1 chạm)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(9)
+                        }
+                        .disabled(vpn.isGeneratingWarp)
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("Tự gắn IP sạch Cloudflare cho node WS/TLS chậm (>300ms)", isOn: $optimizeWithCleanIp)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+
+                        Button(action: {
+                            vpn.optimizeSubscriptionProfiles(profiles, applyCleanIpToSlowWs: optimizeWithCleanIp) { updated, _ in
+                                onReplaceProfiles(updated)
+                            }
+                        }) {
+                            Text(vpn.isOptimizingSub ? "⏳ Đang ping & tối ưu Sub..." : "⚡ Tối ưu toàn bộ Sub (Ping + Xóa chết)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(AppTheme.emerald)
+                                .cornerRadius(9)
+                        }
+                        .disabled(vpn.isOptimizingSub || profiles.isEmpty)
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 0C. Proxy Chain (2-Hop) & Multi-Node Service Routing (v5.7)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🔗 BẮC CẦU 2 TẦNG (PROXY CHAIN) & ĐỊNH TUYẾN ĐA NODE (v5.7)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        Toggle("Bật Bắc cầu 2 tầng (Entry → Exit Node)", isOn: $config.chainEnabled)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.chainEnabled) { _ in SharedStore.saveConfig(config) }
+
+                        if config.chainEnabled {
+                            nodePickerMenu(title: "Node trung gian (Entry):", selectedId: $config.chainEntryProfileId)
+                            Text("Lưu lượng đi qua Node trung gian (Entry) trước khi tới Node chính (Exit) bằng Xray proxySettings.")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(AppTheme.textSub)
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("Định tuyến đa node theo dịch vụ (AI / Media / Mạng XH)", isOn: $config.serviceRoutingEnabled)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.serviceRoutingEnabled) { _ in SharedStore.saveConfig(config) }
+
+                        if config.serviceRoutingEnabled {
+                            nodePickerMenu(title: "🤖 AI (ChatGPT/Claude/Gemini):", selectedId: $config.serviceAiProfileId)
+                            nodePickerMenu(title: "🎬 Media (YouTube/TikTok/Netflix):", selectedId: $config.serviceMediaProfileId)
+                            nodePickerMenu(title: "💬 XH (Telegram/Discord/FB/X):", selectedId: $config.serviceSocialProfileId)
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 0D. Live Traffic / Domain Inspector (v5.7)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("🔎 GIÁM SÁT TÊN MIỀN TRỰC TIẾP (TRAFFIC INSPECTOR)")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(AppTheme.emerald)
+                            Spacer()
+                            Button("Làm mới") { vpn.refreshTrafficRecords() }
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                            Button("Xóa") { vpn.clearTrafficRecords() }
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.red)
+                                .padding(.leading, 6)
+                        }
+
+                        Toggle("Ghi nhận tên miền đang kết nối (Xray Access Log)", isOn: $config.enableTrafficInspector)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableTrafficInspector) { _ in SharedStore.saveConfig(config) }
+
+                        if vpn.trafficRecords.isEmpty {
+                            Text(config.enableTrafficInspector ? "Bật kết nối VPN rồi bấm Làm mới để xem tên miền đi qua Proxy / Direct / Block." : "Bật công tắc trên và kết nối lại VPN để theo dõi & chặn/cho phép tên miền 1 chạm.")
+                                .font(.system(size: 11))
+                                .foregroundColor(AppTheme.textSub)
+                        } else {
+                            ForEach(vpn.trafficRecords.prefix(20)) { rec in
+                                let badgeColor: Color = rec.outboundTag == "block" ? .red : (rec.outboundTag == "direct" ? AppTheme.emerald : AppTheme.primaryBlue)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(rec.outboundTag.uppercased())
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(badgeColor)
+                                            .cornerRadius(4)
+                                        Text("\(rec.host)\(rec.port.isEmpty ? "" : ":\(rec.port)")")
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(rec.time)
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundColor(AppTheme.textSub)
+                                    }
+                                    HStack(spacing: 6) {
+                                        Button("✓ Allow") { addInspectorRule(rec.host, to: "allow") }
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(AppTheme.emerald)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(AppTheme.bgDark)
+                                            .cornerRadius(6)
+                                        Button("→ Direct") { addInspectorRule(rec.host, to: "direct") }
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(AppTheme.cyanAccent)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(AppTheme.bgDark)
+                                            .cornerRadius(6)
+                                        Button("✕ Block") { addInspectorRule(rec.host, to: "block") }
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.red)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(AppTheme.bgDark)
+                                            .cornerRadius(6)
+                                        Spacer()
+                                    }
+                                }
+                                .padding(8)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
 
                     // 1. Smart Routing Mode Card
                     VStack(alignment: .leading, spacing: 10) {
@@ -2363,6 +2695,72 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 2C. Carrier Auto-Profile Card (v5.6)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("📡 TỰ ĐỘNG NHẬN DIỆN NHÀ MẠNG (CARRIER AUTO-PROFILE)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        Toggle("Tự nhận diện & gợi ý tối ưu theo nhà mạng", isOn: $config.carrierAutoProfile)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.carrierAutoProfile) { _ in SharedStore.saveConfig(config) }
+
+                        Text("Nhận diện Viettel, VNPT/VinaPhone, FPT, MobiFone, Vietnamobile, CMC từ IP công khai để gợi ý SNI, Bug Host và Clean IP tối ưu.")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
+
+                        Button(action: { vpn.detectCurrentCarrier() }) {
+                            Text("📡 Nhận diện nhà mạng ngay")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(9)
+                        }
+
+                        if let carrier = vpn.detectedCarrier {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text("Nhà mạng: \(carrier.carrierName)")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(AppTheme.emerald)
+                                Text("SNI gợi ý: \(carrier.recommendedSni)")
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(.white)
+                                Text("Bug Host: \(carrier.recommendedBugHosts.joined(separator: ", "))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AppTheme.textSub)
+                                Text("Clean IP: \(carrier.recommendedCleanIps.joined(separator: ", "))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AppTheme.textSub)
+                                Text("💡 \(carrier.tip)")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(AppTheme.textSub)
+                                Button(action: { vpn.applyCarrierSuggestion(onConfig: &config) }) {
+                                    Text("⚡ Áp SNI + Anti-DPI theo nhà mạng")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(AppTheme.emerald)
+                                        .cornerRadius(9)
+                                }
+                            }
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(9)
+                        } else if !vpn.detectedCarrierRaw.isEmpty {
+                            Text("Nhà mạng: \(vpn.detectedCarrierRaw)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
                     // 3. Magic V2Ray Style: Firewall Fragment (Anti-DPI FinalMask TCP)
                     VStack(alignment: .leading, spacing: 11) {
                         Text("PHÂN MẢNH FIREWALL (CHỐNG DPI / CHẶN — FINALMASK)")
@@ -2373,6 +2771,14 @@ private struct RoutingTabView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(.white)
                             .onChange(of: config.enableTlsFragment) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("Tự động vượt chặn DPI (Auto-DPI Bypass)", isOn: $config.autoDpiBypass)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.autoDpiBypass) { _ in SharedStore.saveConfig(config) }
+                        Text("Nếu kết nối được nhưng đường truyền bị chặn/đứt và chưa bật chống DPI, tự bật Fragment + Auto Spoof SNI một lần và kết nối lại.")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(AppTheme.textSub)
 
                         if config.enableTlsFragment {
                             VStack(alignment: .leading, spacing: 9) {
@@ -2559,6 +2965,20 @@ private struct RoutingTabView: View {
                                 .foregroundColor(.white)
                                 .onChange(of: config.trustedWifiSsids) { _ in SharedStore.saveConfig(config) }
                         }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Text("Tự động bật VPN khi vào các Wi-Fi chỉ định (SSID, phân cách bằng dấu phẩy):")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
+                        TextField("vd: Nha_Cap, Quan_5G", text: $config.wifiAutoOnSsids)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+                            .onChange(of: config.wifiAutoOnSsids) { _ in SharedStore.saveConfig(config) }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2581,10 +3001,15 @@ private struct RoutingTabView: View {
                             .foregroundColor(.white)
                             .onChange(of: config.bypassLan) { _ in SharedStore.saveConfig(config) }
 
-                        Toggle("Chặn quảng cáo & tracker (AdBlock Quốc tế + VN)", isOn: $config.blockAds)
+                        Toggle("🎮 Chế độ Gaming (TCP Keep-Alive nhanh, giảm ping)", isOn: $config.gamingMode)
                             .font(.system(size: 14))
                             .foregroundColor(.white)
-                            .onChange(of: config.blockAds) { _ in SharedStore.saveConfig(config) }
+                            .onChange(of: config.gamingMode) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("🌙 Tiết kiệm pin / Ngủ thông minh (Smart Sleep)", isOn: $config.smartSleep)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.smartSleep) { _ in SharedStore.saveConfig(config) }
 
                         Toggle("Tự đổi sang máy chủ dự phòng khi mất mạng (Auto-Failover)", isOn: $config.autoFailover)
                             .font(.system(size: 14))
@@ -2596,8 +3021,8 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // 5. Custom Blocked Domains
-                    VStack(alignment: .leading, spacing: 8) {
+                    // 5. Custom Blocked Domains & AdBlock Levels (v5.6)
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("TÊN MIỀN / IP CIDR / TỪ KHÓA TỰ CHẶN (BLOCKLIST)")
                                 .font(.system(size: 11, weight: .bold))
@@ -2614,6 +3039,32 @@ private struct RoutingTabView: View {
                             }
                         }
 
+                        Text("Mức chặn quảng cáo & tracker tự động:")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        HStack(spacing: 6) {
+                            ForEach(AdBlockLevel.allCases) { level in
+                                let sel = (config.adBlockLevel == level)
+                                Button(action: {
+                                    config.adBlockLevel = level
+                                    config.blockAds = (level != .off)
+                                    SharedStore.saveConfig(config)
+                                }) {
+                                    Text(level.shortLabel)
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 32)
+                                        .background(sel ? AppTheme.emerald : AppTheme.pillDark)
+                                        .cornerRadius(7)
+                                }
+                            }
+                        }
+                        Text(config.adBlockLevel.detailLabel)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(AppTheme.textSub)
+
                         TextField("domain, IP/CIDR (1.2.3.0/24), keyword:ads, *banner*", text: $config.blockedDomains)
                             .autocapitalization(.none)
                             .disableAutocorrection(true)
@@ -2622,6 +3073,62 @@ private struct RoutingTabView: View {
                             .cornerRadius(8)
                             .foregroundColor(.white)
                             .onChange(of: config.blockedDomains) { _ in SharedStore.saveConfig(config) }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Text("Danh sách cho phép (Allowlist — luôn đi thẳng, ưu tiên trước chặn):")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AppTheme.textSub)
+                        TextField("vd: zalo.me, momo.vn, *.vietcombank.com.vn", text: $config.allowDomains)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+                            .onChange(of: config.allowDomains) { _ in SharedStore.saveConfig(config) }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Text("Nhập Hosts/AdGuard Blocklist từ URL (tối đa 8000 tên miền):")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AppTheme.textSub)
+                        HStack(spacing: 8) {
+                            TextField("https://.../hosts.txt", text: $blocklistURL)
+                                .keyboardType(.URL)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .padding(10)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                                .foregroundColor(.white)
+                            Button(action: { vpn.downloadBlocklist(url: blocklistURL) }) {
+                                Text(vpn.isDownloadingBlocklist ? "⏳" : "Tải")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 58, height: 38)
+                                    .background(AppTheme.primaryBlue)
+                                    .cornerRadius(8)
+                            }
+                            .disabled(vpn.isDownloadingBlocklist || blocklistURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        let customCount = SharedStore.customBlocklistRuleCount()
+                        if customCount > 0 || !vpn.blocklistImportStatus.isEmpty {
+                            HStack {
+                                Text(vpn.blocklistImportStatus.isEmpty ? "Đang dùng \(customCount) tên miền từ URL" : vpn.blocklistImportStatus)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                Spacer()
+                                if customCount > 0 {
+                                    Button("Xóa") {
+                                        SharedStore.saveCustomBlocklist("")
+                                        vpn.blocklistImportStatus = "Đã xóa danh sách chặn nhập từ URL"
+                                    }
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.red)
+                                }
+                            }
+                        }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2648,6 +3155,46 @@ private struct RoutingTabView: View {
                             dnsChip("Google", "8.8.8.8, 8.8.4.4")
                             dnsChip("Quad9", "9.9.9.9")
                         }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Text("Chế độ mã hóa DNS (DNS Privacy):")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(AppTheme.textSub)
+                        VStack(spacing: 6) {
+                            ForEach(DnsPrivacyMode.allCases) { mode in
+                                let sel = (config.dnsPrivacyMode == mode)
+                                Button(action: {
+                                    config.dnsPrivacyMode = mode
+                                    SharedStore.saveConfig(config)
+                                }) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 13))
+                                            .foregroundColor(sel ? AppTheme.emerald : AppTheme.textSub)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(mode.shortLabel)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(.white)
+                                            Text(mode.detailLabel)
+                                                .font(.system(size: 10))
+                                                .foregroundColor(AppTheme.textSub)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(8)
+                                    .background(AppTheme.pillDark)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? AppTheme.emerald : AppTheme.borderDark, lineWidth: 1))
+                                    .cornerRadius(8)
+                                }
+                            }
+                        }
+
+                        Toggle("FakeDNS (tránh rò rỉ DNS, tự hồi phục nếu lỗi)", isOn: $config.enableFakeDns)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableFakeDns) { _ in SharedStore.saveConfig(config) }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -2675,6 +3222,42 @@ private struct RoutingTabView: View {
                                         .cornerRadius(8)
                                 }
                             }
+                        }
+
+                        Button(action: { vpn.probeMtu() }) {
+                            Text(vpn.isProbingMtu ? "⏳ Đang dò MTU đường truyền..." : "📡 Dò MTU tự động (Path MTU)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 36)
+                                .background(AppTheme.emerald)
+                                .cornerRadius(9)
+                        }
+                        .disabled(vpn.isProbingMtu)
+
+                        if let mtuRes = vpn.mtuProbeResult {
+                            HStack(spacing: 8) {
+                                Text("MTU phát hiện: \(mtuRes.detected) → TUN khuyến nghị: \(mtuRes.recommended)")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                Spacer()
+                                Button(action: {
+                                    config.mtu = mtuRes.recommended
+                                    SharedStore.saveConfig(config)
+                                    vpn.infoBanner = "✓ Đã áp MTU \(mtuRes.recommended)"
+                                }) {
+                                    Text("Áp dụng")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(AppTheme.primaryBlue)
+                                        .cornerRadius(6)
+                                }
+                            }
+                            .padding(8)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
                         }
                     }
                     .padding(14)
@@ -2769,6 +3352,7 @@ private struct RoutingTabView: View {
 private struct SettingsTabView: View {
     @ObservedObject var vpn: VPNManager
     @ObservedObject var updater: UpdateChecker
+    @ObservedObject var appLock: AppLockManager
     @Binding var config: ProxyConfigModel
     let subGroups: [SubscriptionGroup]
     let xrayVersionText: String
@@ -2778,6 +3362,36 @@ private struct SettingsTabView: View {
     let onPasteBackupClipboard: () -> Void
     let onResetLifetime: () -> Void
     let onResetConnections: () -> Void
+    @State private var pinInput: String = ""
+    @State private var pinMessage: String = ""
+
+    private func minuteToDate(_ minute: Int) -> Date {
+        let m = max(0, min(1439, minute))
+        let cal = Calendar.current
+        return cal.date(bySettingHour: m / 60, minute: m % 60, second: 0, of: Date()) ?? Date()
+    }
+
+    private func dateToMinute(_ date: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+    }
+
+    private func minuteLabel(_ minute: Int) -> String {
+        String(format: "%02d:%02d", minute / 60, minute % 60)
+    }
+
+    private func diagRow(_ title: String, _ value: String, color: Color) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(AppTheme.textSub)
+                .frame(width: 110, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundColor(color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
     private var groupsWithQuota: [SubscriptionGroup] {
         subGroups.filter { $0.quota != nil }
@@ -2862,6 +3476,164 @@ private struct SettingsTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // App Lock & Log Privacy Card (v5.6)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🔒 KHÓA ỨNG DỤNG & BẢO MẬT NHẬT KÝ (v5.6)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        if appLock.enabled {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Đã bật khóa \(appLock.biometricEnabled ? "(PIN + \(appLock.biometricTypeName))" : "(PIN 4 số)")")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(AppTheme.emerald)
+                                    Text("Tự khóa khi rời app / khóa máy.")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(AppTheme.textSub)
+                                }
+                                Spacer()
+                                Button("Khóa ngay") {
+                                    appLock.lockIfNeeded()
+                                    vpn.infoBanner = "🔒 Đã khóa ứng dụng"
+                                }
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(7)
+                            }
+
+                            if appLock.biometricAvailable {
+                                Toggle("Mở khóa bằng \(appLock.biometricTypeName)", isOn: Binding(
+                                    get: { appLock.biometricEnabled },
+                                    set: { appLock.setBiometricEnabled($0) }
+                                ))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                            }
+
+                            Button("Tắt khóa ứng dụng (xóa PIN)") {
+                                appLock.disableLock()
+                                pinInput = ""
+                                pinMessage = "Đã tắt khóa ứng dụng."
+                            }
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.red)
+                        } else {
+                            Text("Nhập mã PIN 4 số để bật khóa ứng dụng:")
+                                .font(.system(size: 12))
+                                .foregroundColor(AppTheme.textSub)
+                            HStack(spacing: 8) {
+                                SecureField("PIN 4 chữ số", text: $pinInput)
+                                    .keyboardType(.numberPad)
+                                    .padding(10)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                    .onChange(of: pinInput) { val in
+                                        let digits = String(val.filter { $0.isNumber }.prefix(4))
+                                        if digits != val { pinInput = digits }
+                                    }
+                                Button("Bật khóa") {
+                                    if appLock.setPin(pinInput, enableBiometric: appLock.biometricAvailable) {
+                                        pinInput = ""
+                                        pinMessage = "✓ Đã bật khóa ứng dụng bằng PIN 4 số."
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .frame(height: 38)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(8)
+                                .disabled(pinInput.count != 4)
+                            }
+                        }
+
+                        if !appLock.errorText.isEmpty || !pinMessage.isEmpty {
+                            Text(appLock.errorText.isEmpty ? pinMessage : appLock.errorText)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(appLock.errorText.isEmpty ? AppTheme.emerald : .red)
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("Ẩn thông tin nhạy cảm trong nhật ký (Hide Log Secrets)", isOn: $config.hideLogSecrets)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.hideLogSecrets) { _ in
+                                SharedStore.saveConfig(config)
+                                vpn.refreshLogs()
+                            }
+                        Text("Tự che IP, URL, token/uuid/password/SNI khi xem hoặc copy nhật ký.")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(AppTheme.textSub)
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // Schedule Auto On/Off Card (v5.6)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("⏰ HẸN GIỜ TỰ BẬT / TẮT VPN (SCHEDULE)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        Toggle("Bật lịch tự động theo khung giờ", isOn: $config.scheduleEnabled)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.scheduleEnabled) { _ in
+                                SharedStore.saveConfig(config)
+                                vpn.startScheduleTimerIfNeeded()
+                            }
+
+                        if config.scheduleEnabled {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bắt đầu")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(AppTheme.textSub)
+                                    DatePicker("", selection: Binding(
+                                        get: { minuteToDate(config.scheduleStartMinute) },
+                                        set: { newDate in
+                                            config.scheduleStartMinute = dateToMinute(newDate)
+                                            SharedStore.saveConfig(config)
+                                            vpn.startScheduleTimerIfNeeded()
+                                        }
+                                    ), displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                    .colorScheme(.dark)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text("Kết thúc")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(AppTheme.textSub)
+                                    DatePicker("", selection: Binding(
+                                        get: { minuteToDate(config.scheduleEndMinute) },
+                                        set: { newDate in
+                                            config.scheduleEndMinute = dateToMinute(newDate)
+                                            SharedStore.saveConfig(config)
+                                            vpn.startScheduleTimerIfNeeded()
+                                        }
+                                    ), displayedComponents: .hourAndMinute)
+                                    .labelsHidden()
+                                    .colorScheme(.dark)
+                                }
+                            }
+                            Text("Khung giờ \(minuteLabel(config.scheduleStartMinute)) → \(minuteLabel(config.scheduleEndMinute)) (hỗ trợ qua đêm, vd 23:00 → 07:00). Tự kiểm tra mỗi 30 giây.")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(AppTheme.textSub)
+                        }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -3158,6 +3930,59 @@ private struct SettingsTabView: View {
                     }
 
                     SettingsTrafficCard(telemetry: vpn.telemetry, onResetLifetime: onResetLifetime)
+
+                    // One-Tap Full Diagnostics Card (v5.6)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🩺 CHẨN ĐOÁN TOÀN DIỆN 1 CHẠM (v5.6)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        Button(action: { vpn.runFullDiagnostics(routingMode: config.routingMode) }) {
+                            Text(vpn.isRunningDiagnostics ? "⏳ Đang chẩn đoán toàn diện..." : "🩺 Chẩn đoán toàn diện (IPv4/6 • DNS • UDP • MTU • Nhà mạng)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(9)
+                        }
+                        .disabled(vpn.isRunningDiagnostics)
+
+                        if let d = vpn.fullDiagnostics {
+                            VStack(alignment: .leading, spacing: 5) {
+                                diagRow("IPv4 / Nhà mạng", d.carrierText.isEmpty ? d.ipv4 : "\(d.ipv4) • \(d.carrierText)", color: .white)
+                                diagRow("IPv6 Leak", d.ipv6Status, color: d.isIpv6Leaking ? AppTheme.amber : AppTheme.emerald)
+                                diagRow("DNS", d.dnsResolverText, color: d.isDnsSafe ? AppTheme.emerald : AppTheme.amber)
+                                diagRow("UDP / STUN", d.udpStatusText, color: d.isUdpOk ? AppTheme.emerald : AppTheme.amber)
+                                diagRow("MTU đường truyền", d.mtuText, color: AppTheme.cyanAccent)
+                                if let lat = d.latencyMs {
+                                    diagRow("Ping 1.1.1.1:443", "\(lat) ms", color: lat < 150 ? AppTheme.emerald : AppTheme.amber)
+                                }
+                                if let rec = d.recommendedMtu, rec != config.mtu {
+                                    Button(action: {
+                                        config.mtu = rec
+                                        SharedStore.saveConfig(config)
+                                        vpn.infoBanner = "✓ Đã áp MTU khuyến nghị \(rec)"
+                                    }) {
+                                        Text("Áp dụng MTU khuyến nghị \(rec)")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(AppTheme.emerald)
+                                            .cornerRadius(7)
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(9)
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text("LÕI & CHẨN ĐOÁN HỆ THỐNG")

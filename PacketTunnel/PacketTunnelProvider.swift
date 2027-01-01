@@ -18,6 +18,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var flushedDown: UInt64 = 0
     private var connectedAtEpoch: TimeInterval = 0
     private var flushTimer: DispatchSourceTimer?
+    private var scheduleTimer: DispatchSourceTimer?
 
     // Auto-Failover Watchdog (v5.4)
     private var failoverTimer: DispatchSourceTimer?
@@ -98,6 +99,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let resolved = NetworkDiagnostics.resolveIPAddresses(for: host)
         let isIPv6OnlyServer = resolved.ipv4.isEmpty && !resolved.ipv6.isEmpty
 
+        // v5.7: resolve Proxy Chain & Multi-Node Service Routing profiles + bootstrap IPs
+        let savedProfiles = SharedStore.loadProfiles()
+        func findProfileById(_ idStr: String) -> SavedProxyProfile? {
+            let clean = idStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return nil }
+            return savedProfiles.first(where: { $0.id.uuidString.caseInsensitiveCompare(clean) == .orderedSame })
+        }
+        let chainEntryProf = cfg.chainEnabled ? findProfileById(cfg.chainEntryProfileId) : nil
+        let svcAiProf = cfg.serviceRoutingEnabled ? findProfileById(cfg.serviceAiProfileId) : nil
+        let svcMediaProf = cfg.serviceRoutingEnabled ? findProfileById(cfg.serviceMediaProfileId) : nil
+        let svcSocialProf = cfg.serviceRoutingEnabled ? findProfileById(cfg.serviceSocialProfileId) : nil
+        var extraBootstrapHosts: [String: [String]] = [:]
+        var extraExcludedV4: [String] = []
+        var extraExcludedV6: [String] = []
+        for p in [chainEntryProf, svcAiProf, svcMediaProf, svcSocialProf].compactMap({ $0 }) {
+            let h = p.config.host.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+            guard !h.isEmpty else { continue }
+            let r = NetworkDiagnostics.resolveIPAddresses(for: h)
+            let ips = r.ipv4.isEmpty ? r.ipv6 : r.ipv4
+            if !ips.isEmpty { extraBootstrapHosts[h] = ips }
+            for ip4 in r.ipv4 where !extraExcludedV4.contains(ip4) { extraExcludedV4.append(ip4) }
+            for ip6 in r.ipv6 where !extraExcludedV6.contains(ip6) { extraExcludedV6.append(ip6) }
+        }
+        let accessLogPath: String? = cfg.enableTrafficInspector ? SharedStore.trafficAccessLogPath : nil
+        if cfg.enableTrafficInspector { SharedStore.clearTrafficRecords() }
+
         // 2. If protocol uses Xray-core (VLESS / VMess / Trojan / SS / HY2 / WG), start local Xray on 127.0.0.1:10808
         if cfg.protocolType.usesXrayCore {
             guard !cfg.rawUri.isEmpty else {
@@ -112,6 +139,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
 
             let bootstrapIPs = resolved.ipv4.isEmpty ? resolved.ipv6 : resolved.ipv4
+            let customBlockRules = NetworkDiagnostics.parseHostsBlocklist(SharedStore.loadCustomBlocklist())
             switch XrayBridge.buildXrayConfig(
                 fromShareLink: cfg.rawUri,
                 socksPort: localXraySocksPort,
@@ -138,6 +166,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 muxConcurrency: cfg.muxConcurrency,
                 enableUdpNoise: cfg.enableUdpNoise,
                 udpNoiseLength: cfg.udpNoiseLength,
+                allowDomains: cfg.allowDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+                customBlocklistRules: customBlockRules,
+                adBlockLevel: cfg.adBlockLevel,
+                dnsPrivacyMode: cfg.dnsPrivacyMode,
+                enableFakeDns: cfg.enableFakeDns,
+                gamingMode: cfg.gamingMode,
+                chainEntryProfile: chainEntryProf,
+                serviceAiProfile: svcAiProf,
+                serviceMediaProfile: svcMediaProf,
+                serviceSocialProfile: svcSocialProf,
+                extraBootstrapHosts: extraBootstrapHosts,
+                trafficAccessLogPath: accessLogPath,
                 bootstrapHost: host,
                 bootstrapIPs: bootstrapIPs,
                 isIPv6OnlyServer: isIPv6OnlyServer
@@ -147,7 +187,55 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(err)
                 return
             case .success(let xrayJson):
-                if let runErr = XrayBridge.runXray(xrayJson: xrayJson) {
+                var runErr = XrayBridge.runXray(xrayJson: xrayJson)
+                if runErr != nil && cfg.enableFakeDns {
+                    SharedStore.appendLog("FakeDNS không khả dụng trên cấu hình này → tự thử lại không FakeDNS")
+                    if case .success(let fallbackJson) = XrayBridge.buildXrayConfig(
+                        fromShareLink: cfg.rawUri,
+                        socksPort: localXraySocksPort,
+                        httpPort: localXrayHttpPort,
+                        dnsServers: finalDns,
+                        bypassLan: cfg.bypassLan,
+                        bypassDomains: bypassList,
+                        blockedDomains: blockedList,
+                        enableUdp: cfg.enableUdp,
+                        blockAds: cfg.blockAds,
+                        routingMode: cfg.routingMode,
+                        nodeSpoofSni: cfg.nodeSpoofSni,
+                        autoSpoofSni: cfg.autoSpoofSni,
+                        enableSpoofSni: cfg.enableSpoofSni,
+                        spoofSni: cfg.spoofSni,
+                        spoofMode: cfg.spoofMode,
+                        verifyPeerCertByName: cfg.verifyPeerCertByName,
+                        enableTlsFragment: cfg.enableTlsFragment,
+                        fragmentPackets: cfg.fragmentPackets,
+                        fragmentLength: cfg.fragmentLength,
+                        fragmentInterval: cfg.fragmentInterval,
+                        fragmentMaxSplit: cfg.fragmentMaxSplit,
+                        enableMux: cfg.enableMux,
+                        muxConcurrency: cfg.muxConcurrency,
+                        enableUdpNoise: cfg.enableUdpNoise,
+                        udpNoiseLength: cfg.udpNoiseLength,
+                        allowDomains: cfg.allowDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty },
+                        customBlocklistRules: customBlockRules,
+                        adBlockLevel: cfg.adBlockLevel,
+                        dnsPrivacyMode: cfg.dnsPrivacyMode,
+                        enableFakeDns: false,
+                        gamingMode: cfg.gamingMode,
+                        chainEntryProfile: chainEntryProf,
+                        serviceAiProfile: svcAiProf,
+                        serviceMediaProfile: svcMediaProf,
+                        serviceSocialProfile: svcSocialProf,
+                        extraBootstrapHosts: extraBootstrapHosts,
+                        trafficAccessLogPath: accessLogPath,
+                        bootstrapHost: host,
+                        bootstrapIPs: bootstrapIPs,
+                        isIPv6OnlyServer: isIPv6OnlyServer
+                    ) {
+                        runErr = XrayBridge.runXray(xrayJson: fallbackJson)
+                    }
+                }
+                if let runErr = runErr {
                     SharedStore.appendLog("LỖI khởi chạy Xray: \(runErr.localizedDescription)")
                     completionHandler(runErr)
                     return
@@ -219,6 +307,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             for ip in resolved.ipv4 {
                 excludedV4.append(NEIPv4Route(destinationAddress: ip, subnetMask: "255.255.255.255"))
             }
+            for ip in extraExcludedV4 {
+                excludedV4.append(NEIPv4Route(destinationAddress: ip, subnetMask: "255.255.255.255"))
+            }
             if let wifi = NetworkDiagnostics.detectWifiSubnet() {
                 excludedV4.append(NEIPv4Route(destinationAddress: wifi.networkAddress, subnetMask: wifi.netmask))
             }
@@ -237,6 +328,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128)
             ]
             for ip6 in resolved.ipv6 {
+                excludedV6.append(NEIPv6Route(destinationAddress: ip6, networkPrefixLength: 128))
+            }
+            for ip6 in extraExcludedV6 {
                 excludedV6.append(NEIPv6Route(destinationAddress: ip6, networkPrefixLength: 128))
             }
             ipv6.excludedRoutes = excludedV6
@@ -296,6 +390,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 self.startTrafficFlushTimer()
                 self.startFailoverWatchdog()
+                self.startScheduleTimer()
                 let modeLabel = cfg.routingMode == .bypassVN ? "BypassVN" : "Global"
                 let sniTag: String = {
                     if !cfg.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -309,7 +404,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let fragTag = cfg.enableTlsFragment ? " +Frag(\(cfg.fragmentPackets))" : ""
                 let muxTag = cfg.enableMux ? " +Mux(\(cfg.muxConcurrency))" : ""
                 let noiseTag = cfg.enableUdpNoise ? " +UDPNoise" : ""
-                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)\(sniTag)\(fragTag)\(muxTag)\(noiseTag)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
+                let extraV56 = (cfg.gamingMode ? " +Gaming" : "") + (cfg.enableFakeDns ? " +FakeDNS" : "") + (cfg.dnsPrivacyMode != .auto ? " +DNS:\(cfg.dnsPrivacyMode.shortLabel)" : "")
+                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)\(sniTag)\(fragTag)\(muxTag)\(noiseTag)\(extraV56)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
             } else {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }
@@ -325,6 +421,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         isStopping = true
         stopPathObserver()
         stopFailoverWatchdog()
+        stopScheduleTimer()
         flushTimer?.cancel()
         flushTimer = nil
         if tun2socksStarted {
@@ -489,13 +586,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startTrafficFlushTimer() {
         flushTimer?.cancel()
+        let interval: Int = activeConfig.smartSleep ? 60 : 15
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 15, repeating: 15)
+        timer.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
         timer.setEventHandler { [weak self] in
             self?.flushTrafficDelta()
         }
         timer.resume()
         flushTimer = timer
+    }
+
+    private func startScheduleTimer() {
+        stopScheduleTimer()
+        guard activeConfig.scheduleEnabled else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 30, repeating: 30)
+        timer.setEventHandler { [weak self] in
+            guard let self = self, !self.isStopping else { return }
+            let cfg = self.activeConfig
+            guard cfg.scheduleEnabled else { return }
+            if !NetworkDiagnostics.isCurrentScheduleActive(startMinute: cfg.scheduleStartMinute, endMinute: cfg.scheduleEndMinute) {
+                SharedStore.appendLog("⏰ Hết khung giờ hẹn tự động → Tự ngắt VPN")
+                self.isStopping = true
+                self.cancelTunnelWithError(nil)
+            }
+        }
+        timer.resume()
+        scheduleTimer = timer
+    }
+
+    private func stopScheduleTimer() {
+        scheduleTimer?.cancel()
+        scheduleTimer = nil
     }
 
     private func flushTrafficDelta() {
@@ -524,7 +646,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startFailoverWatchdog() {
         stopFailoverWatchdog()
-        guard activeConfig.autoFailover, activeConfig.protocolType != .http else { return }
+        guard (activeConfig.autoFailover || activeConfig.autoDpiBypass), activeConfig.protocolType != .http else { return }
         failoverStrikes = 0
         isCheckingFailover = false
         let timer = DispatchSource.makeTimerSource(queue: failoverQueue)
@@ -571,7 +693,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func runFailoverCheck() {
-        guard !isStopping, activeConfig.autoFailover, !isCheckingFailover else { return }
+        guard !isStopping, (activeConfig.autoFailover || activeConfig.autoDpiBypass), !isCheckingFailover else { return }
         guard self.defaultPath?.status == .satisfied else {
             // Physical Wi-Fi/4G is offline — do not count strikes
             failoverStrikes = 0
@@ -597,8 +719,93 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
 
+        // Auto-DPI Bypass (v5.6): detect ISP blocking before abandoning current node
+        if activeConfig.autoDpiBypass && !activeConfig.enableTlsFragment && !activeConfig.autoSpoofSni && !activeConfig.enableSpoofSni {
+            failoverStrikes = 0
+            performAutoDpiUpgrade()
+            return
+        }
+
         failoverStrikes = 0
+        guard activeConfig.autoFailover else { return }
         performBackgroundFailover()
+    }
+
+    private func performAutoDpiUpgrade() {
+        guard !isStopping, activeConfig.protocolType.usesXrayCore, !activeConfig.rawUri.isEmpty else { return }
+        var upgraded = activeConfig
+        upgraded.enableTlsFragment = true
+        upgraded.fragmentPackets = "tlshello"
+        upgraded.fragmentLength = "50-100"
+        upgraded.fragmentInterval = "10-20"
+        if !upgraded.enableSpoofSni && upgraded.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+            upgraded.autoSpoofSni = true
+        }
+
+        let cleanHost = upgraded.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let resolved = NetworkDiagnostics.resolveIPAddresses(for: cleanHost)
+        let isIPv6OnlyServer = resolved.ipv4.isEmpty && !resolved.ipv6.isEmpty
+        let dnsList = upgraded.dnsServer.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let finalDns = dnsList.isEmpty ? ["1.1.1.1", "8.8.8.8"] : dnsList
+        let bypassList = upgraded.bypassDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let blockedList = upgraded.blockedDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let allowList = upgraded.allowDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let customBlockRules = NetworkDiagnostics.parseHostsBlocklist(SharedStore.loadCustomBlocklist())
+        let bootstrapIPs = resolved.ipv4.isEmpty ? resolved.ipv6 : resolved.ipv4
+
+        guard case .success(let newJson) = XrayBridge.buildXrayConfig(
+            fromShareLink: upgraded.rawUri,
+            socksPort: localXraySocksPort,
+            httpPort: localXrayHttpPort,
+            dnsServers: finalDns,
+            bypassLan: upgraded.bypassLan,
+            bypassDomains: bypassList,
+            blockedDomains: blockedList,
+            enableUdp: upgraded.enableUdp,
+            blockAds: upgraded.blockAds,
+            routingMode: upgraded.routingMode,
+            nodeSpoofSni: upgraded.nodeSpoofSni,
+            autoSpoofSni: upgraded.autoSpoofSni,
+            enableSpoofSni: upgraded.enableSpoofSni,
+            spoofSni: upgraded.spoofSni,
+            spoofMode: upgraded.spoofMode,
+            verifyPeerCertByName: upgraded.verifyPeerCertByName,
+            enableTlsFragment: upgraded.enableTlsFragment,
+            fragmentPackets: upgraded.fragmentPackets,
+            fragmentLength: upgraded.fragmentLength,
+            fragmentInterval: upgraded.fragmentInterval,
+            fragmentMaxSplit: upgraded.fragmentMaxSplit,
+            enableMux: upgraded.enableMux,
+            muxConcurrency: upgraded.muxConcurrency,
+            enableUdpNoise: upgraded.enableUdpNoise,
+            udpNoiseLength: upgraded.udpNoiseLength,
+            allowDomains: allowList,
+            customBlocklistRules: customBlockRules,
+            adBlockLevel: upgraded.adBlockLevel,
+            dnsPrivacyMode: upgraded.dnsPrivacyMode,
+            enableFakeDns: false,
+            gamingMode: upgraded.gamingMode,
+            bootstrapHost: cleanHost,
+            bootstrapIPs: bootstrapIPs,
+            isIPv6OnlyServer: isIPv6OnlyServer
+        ) else { return }
+
+        if xrayStarted {
+            XrayBridge.stopXray()
+            xrayStarted = false
+        }
+        guard XrayBridge.runXray(xrayJson: newJson) == nil else { return }
+        xrayStarted = true
+        _ = Self.waitForLocalPort(port: localXraySocksPort, timeout: 1.5)
+        activeConfig = upgraded
+        SharedStore.saveConfig(upgraded)
+
+        let msg = "🛡 Tự phát hiện chặn DPI → Đã tự bật chống DPI Magic V2Ray (Fragment + AutoSpoof)"
+        bannerLock.lock()
+        pendingFailoverBanner = msg
+        bannerLock.unlock()
+        SharedStore.appendLog(msg)
     }
 
     private func performBackgroundFailover() {
@@ -677,6 +884,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         if nextCfg.protocolType.usesXrayCore {
             let bootstrapIPs = resolved.ipv4.isEmpty ? resolved.ipv6 : resolved.ipv4
+            let allowList = nextCfg.allowDomains.components(separatedBy: CharacterSet(charactersIn: ",;\n")).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let customBlockRules = NetworkDiagnostics.parseHostsBlocklist(SharedStore.loadCustomBlocklist())
             guard case .success(let newXrayJson) = XrayBridge.buildXrayConfig(
                 fromShareLink: nextCfg.rawUri,
                 socksPort: localXraySocksPort,
@@ -703,6 +912,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 muxConcurrency: nextCfg.muxConcurrency,
                 enableUdpNoise: nextCfg.enableUdpNoise,
                 udpNoiseLength: nextCfg.udpNoiseLength,
+                allowDomains: allowList,
+                customBlocklistRules: customBlockRules,
+                adBlockLevel: nextCfg.adBlockLevel,
+                dnsPrivacyMode: nextCfg.dnsPrivacyMode,
+                enableFakeDns: false,
+                gamingMode: nextCfg.gamingMode,
                 bootstrapHost: cleanHost,
                 bootstrapIPs: bootstrapIPs,
                 isIPv6OnlyServer: isIPv6OnlyServer

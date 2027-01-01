@@ -46,6 +46,14 @@ object SmartAutoVpnWatcher {
             })
         } catch (_: Throwable) {
         }
+        // v5.6: periodic schedule check (30s) while process alive
+        val tick = object : Runnable {
+            override fun run() {
+                evaluateNow(app)
+                handler.postDelayed(this, 30_000L)
+            }
+        }
+        handler.postDelayed(tick, 30_000L)
     }
 
     fun scheduleEvaluate(context: Context, delayMs: Long = 500L) {
@@ -61,9 +69,14 @@ object SmartAutoVpnWatcher {
     fun evaluateNow(context: Context) {
         val app = context.applicationContext
         SharedStore.init(app)
-        if (System.currentTimeMillis() < manualOverrideUntilMs) return
         val cfg = SharedStore.loadConfig()
-        if (cfg.smartAutoVpnMode == SmartAutoVpnMode.OFF) return
+        val wifiAutoList = cfg.wifiAutoOnSsids
+            .split(",", ";", "\n")
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (cfg.smartAutoVpnMode == SmartAutoVpnMode.OFF && !cfg.scheduleEnabled && wifiAutoList.isEmpty()) return
+        if (System.currentTimeMillis() < manualOverrideUntilMs) return
 
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         var hasWifi = false
@@ -82,6 +95,36 @@ object SmartAutoVpnWatcher {
             return
         }
         if (!hasAnyPhysical) return
+
+        val curSsid = if (hasWifi) NetworkDiagnostics.currentConnectedWifiSsid(app)?.lowercase(Locale.US) else null
+
+        // v5.6: Wi-Fi Auto-On SSIDs (explicit allow-list of networks where VPN should auto-start)
+        if (hasWifi && curSsid != null && wifiAutoList.contains(curSsid)) {
+            if (!VpnManager.isActiveOrBusy() && VpnService.prepare(app) == null) {
+                SharedStore.appendLog("📶 Wi-Fi Auto-On: Vào Wi-Fi ($curSsid) → Tự bật VPN")
+                try { ProxyVpnService.start(app, restart = false) } catch (_: Throwable) {}
+            }
+            return
+        }
+
+        // v5.6: Schedule window auto on/off (supports overnight windows)
+        if (cfg.scheduleEnabled) {
+            val active = NetworkDiagnostics.isCurrentScheduleActive(cfg.scheduleStartMinute, cfg.scheduleEndMinute)
+            if (active) {
+                if (!VpnManager.isActiveOrBusy() && VpnService.prepare(app) == null) {
+                    SharedStore.appendLog("⏰ Đến khung giờ hẹn → Tự bật VPN")
+                    try { ProxyVpnService.start(app, restart = false) } catch (_: Throwable) {}
+                }
+            } else {
+                if (VpnManager.status == VpnStatus.CONNECTED || VpnManager.status == VpnStatus.CONNECTING) {
+                    SharedStore.appendLog("⏰ Ngoài khung giờ hẹn → Tự tắt VPN")
+                    try { ProxyVpnService.stop(app, "Hết khung giờ hẹn (Schedule)") } catch (_: Throwable) {}
+                }
+            }
+            return
+        }
+
+        if (cfg.smartAutoVpnMode == SmartAutoVpnMode.OFF) return
 
         val shouldConnect: Boolean
         val reasonLog: String
@@ -103,7 +146,6 @@ object SmartAutoVpnWatcher {
                     .map { it.trim().lowercase(Locale.US) }
                     .filter { it.isNotEmpty() }
                     .toSet()
-                val curSsid = if (hasWifi) NetworkDiagnostics.currentConnectedWifiSsid(app)?.lowercase(Locale.US) else null
                 if (hasWifi && curSsid != null && trusted.contains(curSsid)) {
                     shouldConnect = false
                     reasonLog = "🏠 Smart Auto-VPN: Vào Wi-Fi tin cậy ($curSsid) → Tự tắt VPN"
@@ -123,7 +165,7 @@ object SmartAutoVpnWatcher {
         } else {
             if (VpnManager.status == VpnStatus.CONNECTED || VpnManager.status == VpnStatus.CONNECTING) {
                 SharedStore.appendLog(reasonLog)
-                try { ProxyVpnService.stop(app) } catch (_: Throwable) {}
+                try { ProxyVpnService.stop(app, reasonLog) } catch (_: Throwable) {}
             }
         }
     }

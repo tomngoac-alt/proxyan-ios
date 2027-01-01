@@ -9,6 +9,9 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +19,7 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -125,6 +129,239 @@ enum class SmartAutoVpnMode(val raw: String) {
     }
 }
 
+enum class DnsPrivacyMode(val raw: String) {
+    AUTO("auto"),
+    DOH("doh"),
+    DOQ("doq"),
+    PLAIN("plain");
+
+    val shortLabel: String
+        get() = when (this) {
+            AUTO -> "Tự động"
+            DOH -> "DoH (HTTPS 443)"
+            DOQ -> "DoQ (QUIC/TLS 853)"
+            PLAIN -> "UDP/TCP thường"
+        }
+
+    val detailLabel: String
+        get() = when (this) {
+            AUTO -> "IP phổ biến tự bọc DoH, còn lại giữ nguyên"
+            DOH -> "Mã hóa toàn bộ truy vấn DNS qua HTTPS (443) — khuyến nghị"
+            DOQ -> "Mã hóa DNS qua QUIC + TLS 1.3 (UDP 853)"
+            PLAIN -> "DNS UDP/TCP truyền thống (nhanh, không mã hóa)"
+        }
+
+    companion object {
+        fun fromRaw(v: String?): DnsPrivacyMode {
+            val s = (v ?: "").lowercase(Locale.US)
+            return values().firstOrNull { it.raw == s } ?: AUTO
+        }
+    }
+}
+
+enum class AdBlockLevel(val raw: String) {
+    OFF("off"),
+    BASIC("basic"),
+    AGGRESSIVE("aggressive");
+
+    val shortLabel: String
+        get() = when (this) {
+            OFF -> "Tắt"
+            BASIC -> "Cơ bản"
+            AGGRESSIVE -> "Mạnh + Mã độc"
+        }
+
+    val detailLabel: String
+        get() = when (this) {
+            OFF -> "Không chặn quảng cáo tự động"
+            BASIC -> "Chặn quảng cáo & tracker phổ biến (Quốc tế + VN)"
+            AGGRESSIVE -> "Chặn mạnh: quảng cáo, tracker, telemetry, mã độc & lừa đảo"
+        }
+
+    companion object {
+        fun fromRaw(v: String?): AdBlockLevel {
+            val s = (v ?: "").lowercase(Locale.US)
+            return values().firstOrNull { it.raw == s } ?: BASIC
+        }
+    }
+}
+
+enum class PerAppSplitMode(val raw: String) {
+    ALL("all"),
+    BYPASS_SELECTED("bypass_selected"),
+    ONLY_SELECTED("only_selected");
+
+    val displayName: String
+        get() = when (this) {
+            ALL -> "Tất cả ứng dụng qua VPN"
+            BYPASS_SELECTED -> "Bỏ qua các ứng dụng đã chọn (Đi thẳng)"
+            ONLY_SELECTED -> "Chỉ các ứng dụng đã chọn qua VPN"
+        }
+
+    companion object {
+        fun fromRaw(v: String?): PerAppSplitMode {
+            val s = (v ?: "").lowercase(Locale.US)
+            return values().firstOrNull { it.raw == s } ?: ALL
+        }
+    }
+}
+
+enum class RulePreset(val raw: String, val title: String, val subtitle: String) {
+    GAMING("gaming", "🎮 Gaming ping thấp", "Bỏ qua VN • Gaming Mode • UDP • Mux 4 • DNS DoH"),
+    STREAMING("streaming", "🎬 Xem phim / TikTok", "Bỏ qua VN • AdBlock Cơ bản • Mux 8 • DoH • MTU 1500"),
+    MOBILE_4G("mobile_4g", "📡 4G vượt bóp", "Auto-DPI • Fragment Magic • Auto Spoof • UDP Noise"),
+    PRIVACY("privacy", "🛡 Bảo mật tối đa", "Toàn cục • DoH + FakeDNS • AdBlock Mạnh • Ẩn Log");
+
+    fun applyTo(cfg: ProxyConfigModel) {
+        when (this) {
+            GAMING -> {
+                cfg.routingMode = RoutingMode.BYPASS_VN
+                cfg.enableUdp = true
+                cfg.gamingMode = true
+                cfg.smartSleep = false
+                cfg.enableMux = true
+                cfg.muxConcurrency = 4
+                cfg.enableTlsFragment = false
+                cfg.dnsPrivacyMode = DnsPrivacyMode.DOH
+                cfg.adBlockLevel = AdBlockLevel.BASIC
+                cfg.blockAds = true
+            }
+            STREAMING -> {
+                cfg.routingMode = RoutingMode.BYPASS_VN
+                cfg.enableUdp = true
+                cfg.gamingMode = false
+                cfg.enableMux = true
+                cfg.muxConcurrency = 8
+                cfg.dnsPrivacyMode = DnsPrivacyMode.DOH
+                cfg.adBlockLevel = AdBlockLevel.BASIC
+                cfg.blockAds = true
+                cfg.mtu = 1500
+            }
+            MOBILE_4G -> {
+                cfg.routingMode = RoutingMode.BYPASS_VN
+                cfg.autoDpiBypass = true
+                cfg.autoSpoofSni = true
+                cfg.enableTlsFragment = true
+                cfg.fragmentPackets = "tlshello"
+                cfg.fragmentLength = "50-100"
+                cfg.fragmentInterval = "10-20"
+                cfg.enableUdpNoise = true
+                cfg.udpNoiseLength = "16-64"
+                cfg.dnsPrivacyMode = DnsPrivacyMode.DOH
+            }
+            PRIVACY -> {
+                cfg.routingMode = RoutingMode.GLOBAL
+                cfg.dnsPrivacyMode = DnsPrivacyMode.DOH
+                cfg.enableFakeDns = true
+                cfg.adBlockLevel = AdBlockLevel.AGGRESSIVE
+                cfg.blockAds = true
+                cfg.hideLogSecrets = true
+                cfg.autoDpiBypass = true
+            }
+        }
+    }
+}
+
+data class TrafficRecord(
+    val time: String,
+    val host: String,
+    val port: String,
+    val proto: String,
+    val outboundTag: String
+)
+
+data class MusicTrack(
+    val id: String,
+    val videoId: String = "",
+    val title: String,
+    val channel: String,
+    val thumbnailUrl: String = "",
+    val streamUrl: String = "",
+    val isLiveRadio: Boolean = false
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("videoId", videoId)
+        put("title", title)
+        put("channel", channel)
+        put("thumbnailUrl", thumbnailUrl)
+        put("streamUrl", streamUrl)
+        put("isLiveRadio", isLiveRadio)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MusicTrack = MusicTrack(
+            id = o.optString("id", ""),
+            videoId = o.optString("videoId", ""),
+            title = o.optString("title", ""),
+            channel = o.optString("channel", ""),
+            thumbnailUrl = o.optString("thumbnailUrl", ""),
+            streamUrl = o.optString("streamUrl", ""),
+            isLiveRadio = o.optBoolean("isLiveRadio", false)
+        )
+    }
+}
+
+data class CarrierProfileInfo(
+    val carrierName: String,
+    val recommendedSni: String,
+    val recommendedBugHosts: List<String>,
+    val recommendedCleanIps: List<String>,
+    val tip: String
+)
+
+object CarrierProfileDetector {
+    fun detect(ispOrOperator: String?): CarrierProfileInfo? {
+        val s = (ispOrOperator ?: "").trim().lowercase(Locale.US)
+        if (s.isEmpty()) return null
+        return when {
+            s.contains("viettel") || s.contains("tv360") -> CarrierProfileInfo(
+                carrierName = "Viettel",
+                recommendedSni = "tv360.vn",
+                recommendedBugHosts = listOf("tv360.vn", "vietteltelecom.vn", "www.speedtest.com", "m.tiktok.com"),
+                recommendedCleanIps = listOf("104.18.22.45", "172.67.72.164", "162.159.36.1"),
+                tip = "Viettel 4G thường qua tốt với SNI tv360.vn / vietteltelecom.vn hoặc Bug Host Speedtest."
+            )
+            s.contains("vnpt") || s.contains("vina") -> CarrierProfileInfo(
+                carrierName = "VNPT / VinaPhone",
+                recommendedSni = "vnpt.com.vn",
+                recommendedBugHosts = listOf("vnpt.com.vn", "zingmp3.vn", "www.speedtest.com", "m.youtube.com"),
+                recommendedCleanIps = listOf("104.16.132.229", "172.64.80.1", "1.1.1.1"),
+                tip = "VNPT / VinaPhone ưu tiên SNI vnpt.com.vn hoặc zingmp3.vn, kèm bật Auto Spoof SNI."
+            )
+            s.contains("fpt") -> CarrierProfileInfo(
+                carrierName = "FPT Telecom",
+                recommendedSni = "fptplay.net",
+                recommendedBugHosts = listOf("fptplay.net", "www.speedtest.com", "m.tiktok.com", "m.youtube.com"),
+                recommendedCleanIps = listOf("104.17.112.188", "104.26.10.78", "1.1.1.1"),
+                tip = "FPT ưu tiên SNI fptplay.net hoặc Speedtest; bật Fragment nếu bị chặn TLS."
+            )
+            s.contains("mobi") -> CarrierProfileInfo(
+                carrierName = "MobiFone",
+                recommendedSni = "m.tiktok.com",
+                recommendedBugHosts = listOf("m.tiktok.com", "m.youtube.com", "www.speedtest.com", "zalo.me"),
+                recommendedCleanIps = listOf("104.18.38.120", "172.66.40.115", "1.0.0.1"),
+                tip = "MobiFone thường chặn mạnh TLS — nên bật SNI m.tiktok.com + Tách Record."
+            )
+            s.contains("vietnamobile") || s.contains("wintel") -> CarrierProfileInfo(
+                carrierName = "Vietnamobile",
+                recommendedSni = "www.speedtest.com",
+                recommendedBugHosts = listOf("www.speedtest.com", "m.tiktok.com", "m.youtube.com"),
+                recommendedCleanIps = listOf("104.16.132.229", "162.159.36.1"),
+                tip = "Vietnamobile ưu tiên Speedtest/YouTube kèm Fragment Magic Chuẩn."
+            )
+            s.contains("cmc") -> CarrierProfileInfo(
+                carrierName = "CMC Telecom",
+                recommendedSni = "m.youtube.com",
+                recommendedBugHosts = listOf("m.youtube.com", "www.speedtest.com", "m.tiktok.com"),
+                recommendedCleanIps = listOf("172.67.180.55", "188.114.96.3", "1.1.1.1"),
+                tip = "CMC Telecom ưu tiên YouTube/Speedtest SNI."
+            )
+            else -> null
+        }
+    }
+}
+
 data class ProxyConfigModel(
     var protocolType: ProxyProtocol = ProxyProtocol.SOCKS5,
     var rawUri: String = "",
@@ -162,7 +399,31 @@ data class ProxyConfigModel(
     var enableUdpNoise: Boolean = false,
     var udpNoiseLength: String = "16-64",
     var smartAutoVpnMode: SmartAutoVpnMode = SmartAutoVpnMode.OFF,
-    var trustedWifiSsids: String = ""
+    var trustedWifiSsids: String = "",
+    // v5.6: Context Automation, Carrier Profile, Auto-DPI, DNS Privacy/FakeDNS, AdBlock levels, App Lock & Log Privacy, Gaming/Smart Sleep
+    var wifiAutoOnSsids: String = "",
+    var carrierAutoProfile: Boolean = false,
+    var autoDpiBypass: Boolean = false,
+    var scheduleEnabled: Boolean = false,
+    var scheduleStartMinute: Int = 420,
+    var scheduleEndMinute: Int = 1380,
+    var dnsPrivacyMode: DnsPrivacyMode = DnsPrivacyMode.AUTO,
+    var enableFakeDns: Boolean = false,
+    var adBlockLevel: AdBlockLevel = AdBlockLevel.BASIC,
+    var allowDomains: String = "",
+    var hideLogSecrets: Boolean = false,
+    var gamingMode: Boolean = false,
+    var smartSleep: Boolean = false,
+    // v5.7: Per-App Split Tunneling, Proxy Chain (2-hop), Multi-Node Service Routing, Live Traffic Inspector
+    var perAppMode: PerAppSplitMode = PerAppSplitMode.ALL,
+    var perAppPackages: String = "",
+    var chainEnabled: Boolean = false,
+    var chainEntryProfileId: String = "",
+    var serviceRoutingEnabled: Boolean = false,
+    var serviceAiProfileId: String = "",
+    var serviceMediaProfileId: String = "",
+    var serviceSocialProfileId: String = "",
+    var enableTrafficInspector: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("protocolType", protocolType.raw)
@@ -202,6 +463,28 @@ data class ProxyConfigModel(
         put("udpNoiseLength", udpNoiseLength)
         put("smartAutoVpnMode", smartAutoVpnMode.raw)
         put("trustedWifiSsids", trustedWifiSsids)
+        put("wifiAutoOnSsids", wifiAutoOnSsids)
+        put("carrierAutoProfile", carrierAutoProfile)
+        put("autoDpiBypass", autoDpiBypass)
+        put("scheduleEnabled", scheduleEnabled)
+        put("scheduleStartMinute", scheduleStartMinute)
+        put("scheduleEndMinute", scheduleEndMinute)
+        put("dnsPrivacyMode", dnsPrivacyMode.raw)
+        put("enableFakeDns", enableFakeDns)
+        put("adBlockLevel", adBlockLevel.raw)
+        put("allowDomains", allowDomains)
+        put("hideLogSecrets", hideLogSecrets)
+        put("gamingMode", gamingMode)
+        put("smartSleep", smartSleep)
+        put("perAppMode", perAppMode.raw)
+        put("perAppPackages", perAppPackages)
+        put("chainEnabled", chainEnabled)
+        put("chainEntryProfileId", chainEntryProfileId)
+        put("serviceRoutingEnabled", serviceRoutingEnabled)
+        put("serviceAiProfileId", serviceAiProfileId)
+        put("serviceMediaProfileId", serviceMediaProfileId)
+        put("serviceSocialProfileId", serviceSocialProfileId)
+        put("enableTrafficInspector", enableTrafficInspector)
     }
 
     fun copyConfig(): ProxyConfigModel = fromJson(toJson())
@@ -235,7 +518,23 @@ data class ProxyConfigModel(
             lanShareSocksPort != other.lanShareSocksPort ||
             lanShareHttpPort != other.lanShareHttpPort ||
             smartAutoVpnMode != other.smartAutoVpnMode ||
-            trustedWifiSsids.trim() != other.trustedWifiSsids.trim()
+            trustedWifiSsids.trim() != other.trustedWifiSsids.trim() ||
+            wifiAutoOnSsids.trim() != other.wifiAutoOnSsids.trim() ||
+            autoDpiBypass != other.autoDpiBypass ||
+            dnsPrivacyMode != other.dnsPrivacyMode ||
+            enableFakeDns != other.enableFakeDns ||
+            adBlockLevel != other.adBlockLevel ||
+            allowDomains.trim() != other.allowDomains.trim() ||
+            gamingMode != other.gamingMode ||
+            perAppMode != other.perAppMode ||
+            perAppPackages.trim() != other.perAppPackages.trim() ||
+            chainEnabled != other.chainEnabled ||
+            chainEntryProfileId != other.chainEntryProfileId ||
+            serviceRoutingEnabled != other.serviceRoutingEnabled ||
+            serviceAiProfileId != other.serviceAiProfileId ||
+            serviceMediaProfileId != other.serviceMediaProfileId ||
+            serviceSocialProfileId != other.serviceSocialProfileId ||
+            enableTrafficInspector != other.enableTrafficInspector
     }
 
     fun toShareLink(name: String? = null): String {
@@ -254,6 +553,9 @@ data class ProxyConfigModel(
         fun fromJson(o: JSONObject?): ProxyConfigModel {
             if (o == null) return ProxyConfigModel()
             val legacySpoof = o.optString("spoofSni", "")
+            val hasAdBlockLevel = o.has("adBlockLevel") && !o.isNull("adBlockLevel")
+            val adLevel = if (hasAdBlockLevel) AdBlockLevel.fromRaw(o.optString("adBlockLevel", "basic"))
+                          else if (o.optBoolean("blockAds", true)) AdBlockLevel.BASIC else AdBlockLevel.OFF
             return ProxyConfigModel(
                 protocolType = ProxyProtocol.fromRaw(o.optString("protocolType", o.optString("protocol", "socks5"))),
                 rawUri = o.optString("rawUri", ""),
@@ -267,7 +569,7 @@ data class ProxyConfigModel(
                 onDemandKeepAlive = o.optBoolean("onDemandKeepAlive", false),
                 bypassDomains = o.optString("bypassDomains", "captive.apple.com, *.local"),
                 mtu = o.optInt("mtu", 1500),
-                blockAds = o.optBoolean("blockAds", true),
+                blockAds = adLevel != AdBlockLevel.OFF,
                 routingMode = RoutingMode.fromRaw(o.optString("routingMode", "global")),
                 autoSpoofSni = o.optBoolean("autoSpoofSni", false),
                 enableSpoofSni = o.optBoolean("enableSpoofSni", legacySpoof.isNotEmpty()),
@@ -291,7 +593,29 @@ data class ProxyConfigModel(
                 enableUdpNoise = o.optBoolean("enableUdpNoise", false),
                 udpNoiseLength = o.optString("udpNoiseLength", "16-64"),
                 smartAutoVpnMode = SmartAutoVpnMode.fromRaw(o.optString("smartAutoVpnMode", "off")),
-                trustedWifiSsids = o.optString("trustedWifiSsids", "")
+                trustedWifiSsids = o.optString("trustedWifiSsids", ""),
+                wifiAutoOnSsids = o.optString("wifiAutoOnSsids", ""),
+                carrierAutoProfile = o.optBoolean("carrierAutoProfile", false),
+                autoDpiBypass = o.optBoolean("autoDpiBypass", false),
+                scheduleEnabled = o.optBoolean("scheduleEnabled", false),
+                scheduleStartMinute = o.optInt("scheduleStartMinute", 420).coerceIn(0, 1439),
+                scheduleEndMinute = o.optInt("scheduleEndMinute", 1380).coerceIn(0, 1439),
+                dnsPrivacyMode = DnsPrivacyMode.fromRaw(o.optString("dnsPrivacyMode", "auto")),
+                enableFakeDns = o.optBoolean("enableFakeDns", false),
+                adBlockLevel = adLevel,
+                allowDomains = o.optString("allowDomains", ""),
+                hideLogSecrets = o.optBoolean("hideLogSecrets", false),
+                gamingMode = o.optBoolean("gamingMode", false),
+                smartSleep = o.optBoolean("smartSleep", false),
+                perAppMode = PerAppSplitMode.fromRaw(o.optString("perAppMode", "all")),
+                perAppPackages = o.optString("perAppPackages", ""),
+                chainEnabled = o.optBoolean("chainEnabled", false),
+                chainEntryProfileId = o.optString("chainEntryProfileId", ""),
+                serviceRoutingEnabled = o.optBoolean("serviceRoutingEnabled", false),
+                serviceAiProfileId = o.optString("serviceAiProfileId", ""),
+                serviceMediaProfileId = o.optString("serviceMediaProfileId", ""),
+                serviceSocialProfileId = o.optString("serviceSocialProfileId", ""),
+                enableTrafficInspector = o.optBoolean("enableTrafficInspector", false)
             )
         }
     }
@@ -450,7 +774,7 @@ data class SubscriptionGroup(
 }
 
 data class ProxyanBackupPayload(
-    val version: String = "5.5",
+    val version: String = "5.7",
     val exportedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     val config: ProxyConfigModel,
     val profiles: List<SavedProxyProfile>,
@@ -484,7 +808,7 @@ data class ProxyanBackupPayload(
                 }
             }
             return ProxyanBackupPayload(
-                version = o.optString("version", "5.3"),
+                version = o.optString("version", "5.7"),
                 exportedAtEpoch = o.optDouble("exportedAtEpoch", System.currentTimeMillis() / 1000.0),
                 config = cfg,
                 profiles = profs,
@@ -499,6 +823,11 @@ data class WifiSubnetInfo(
     val netmask: String,
     val networkAddress: String,
     val suggestedGatewayIp: String
+)
+
+data class MtuProbeResult(
+    val detectedMtu: Int,
+    val recommendedTunMtu: Int
 )
 
 data class XrayNodeFields(
@@ -984,6 +1313,146 @@ object NetworkDiagnostics {
         }
     }
 
+    fun isCurrentScheduleActive(startMinute: Int, endMinute: Int, nowMinute: Int? = null): Boolean {
+        val cal = java.util.Calendar.getInstance()
+        val nowMin = nowMinute ?: (cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE))
+        val start = startMinute.coerceIn(0, 1439)
+        val end = endMinute.coerceIn(0, 1439)
+        if (start == end) return true
+        if (start < end) return nowMin >= start && nowMin < end
+        return nowMin >= start || nowMin < end
+    }
+
+    private fun implicitFd(fd: java.io.FileDescriptor): Int {
+        for (name in listOf("descriptor", "fd")) {
+            try {
+                val f = java.io.FileDescriptor::class.java.getDeclaredField(name)
+                f.isAccessible = true
+                val v = f.getInt(fd)
+                if (v >= 0) return v
+            } catch (_: Throwable) {
+            }
+        }
+        return -1
+    }
+
+    /** Real path-MTU probe using UDP IP_MTU_DISCOVER=IP_PMTUDISC_DO binary search (1280...1500). */
+    fun probePathMtu(
+        targetHost: String = "1.1.1.1",
+        targetPort: Int = 443,
+        timeoutMs: Int = 800
+    ): MtuProbeResult? {
+        var fd: java.io.FileDescriptor? = null
+        return try {
+            val fileDesc = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_DGRAM, 0)
+            fd = fileDesc
+            val intFd = implicitFd(fileDesc)
+            if (intFd >= 0) {
+                try { ProxyVpnService.protectFd(intFd) } catch (_: Throwable) {}
+            }
+            // Linux Android: IPPROTO_IP=0, IP_MTU_DISCOVER=10, IP_PMTUDISC_DO=2
+            val dfOk = try {
+                Os.setsockoptInt(fileDesc, OsConstants.IPPROTO_IP, 10, 2)
+                true
+            } catch (_: Throwable) { false }
+
+            val inetAddr = InetAddress.getByName(targetHost)
+            val payload = ByteArray(1600) { 0x5A.toByte() }
+
+            fun trySend(size: Int): Boolean? {
+                return try {
+                    val n = Os.sendto(fileDesc, payload, 0, size, 0, inetAddr, targetPort)
+                    if (n > 0) true else null
+                } catch (e: ErrnoException) {
+                    if (e.errno == OsConstants.EMSGSIZE || e.errno == OsConstants.EINVAL) false else null
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+
+            if (!dfOk) {
+                val candidates = listOf(1500, 1460, 1420, 1400, 1350, 1280)
+                for (c in candidates) {
+                    if (trySend(c - 28) == true) {
+                        return MtuProbeResult(c, maxOf(1280, minOf(1460, c - 40)))
+                    }
+                }
+                return MtuProbeResult(1400, 1360)
+            }
+
+            if (trySend(1500 - 28) != false) {
+                return MtuProbeResult(1500, 1460)
+            }
+            var lo = 1280 - 28
+            var hi = 1500 - 28
+            while (lo < hi) {
+                val mid = (lo + hi + 1) / 2
+                if (trySend(mid) == false) hi = mid - 1 else lo = mid
+            }
+            val detected = maxOf(1280, lo + 28)
+            val recommended = maxOf(1280, minOf(1460, detected - 40))
+            MtuProbeResult(detected, recommended)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            try { fd?.let { Os.close(it) } } catch (_: Throwable) {}
+        }
+    }
+
+    /** Parses Hosts (0.0.0.0 domain), AdGuard (||domain^), and plain domain lines into Xray `domain:` rules. */
+    fun parseHostsBlocklist(raw: String, maxDomains: Int = 8000): List<String> {
+        val result = mutableListOf<String>()
+        val seen = hashSetOf<String>()
+        for (rawLine in raw.lines()) {
+            var line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!") || line.startsWith("//")) continue
+            val hashIdx = line.indexOf('#')
+            if (hashIdx >= 0) line = line.substring(0, hashIdx).trim()
+            if (line.isEmpty()) continue
+            val parts = line.split(Regex("[ \\t]+")).filter { it.isNotEmpty() }
+            var candidate = line
+            if (parts.size >= 2) {
+                val first = parts[0].trim('[', ']')
+                if (isRawIPAddress(first)) candidate = parts[1]
+            }
+            if (candidate.startsWith("||")) {
+                candidate = candidate.drop(2)
+                val caret = candidate.indexOf('^')
+                if (caret >= 0) candidate = candidate.substring(0, caret)
+            }
+            if (candidate.startsWith("|")) candidate = candidate.drop(1)
+            if (candidate.startsWith("@@")) continue
+            val slash = candidate.indexOf('/')
+            if (slash >= 0) candidate = candidate.substring(0, slash)
+            val lower = candidate.lowercase(Locale.US)
+            val cleaned = if (lower.startsWith("*.")) lower.drop(2) else lower
+            if (!cleaned.contains('.') || cleaned.contains(' ') || cleaned.length < 4) continue
+            if (isRawIPAddress(cleaned)) continue
+            val rule = "domain:$cleaned"
+            if (seen.add(rule)) {
+                result.add(rule)
+                if (result.size >= maxDomains) break
+            }
+        }
+        return result
+    }
+
+    /** Masks IPs, proxy links, tokens and SNI domains inside logs when user enables privacy log hiding. */
+    fun maskLogSecrets(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+        val patterns = listOf(
+            Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^@\s]+@)?([^\s/]+)""") to "\$1***@***",
+            Regex("""\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b""") to "***.***.***.***",
+            Regex("""\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b""") to "[***:IPv6]",
+            Regex("""(?i)(token|password|passwd|uuid|sni|key|secret)=([^&\s,;]+)""") to "\$1=***"
+        )
+        for ((rx, rep) in patterns) {
+            out = rx.replace(out, rep)
+        }
+        return out
+    }
+
     fun isRawIPAddress(host: String): Boolean {
         val clean = host.trim().trim('[', ']', ' ')
         if (clean.isEmpty()) return false
@@ -1133,7 +1602,14 @@ object SharedStore {
     private const val KEY_GROUPS = "proxyan_subgroups_v5"
     private const val KEY_LIFETIME_UP = "proxyan_lifetime_up"
     private const val KEY_LIFETIME_DOWN = "proxyan_lifetime_down"
+    private const val KEY_CUSTOM_BLOCKLIST = "proxyan_custom_blocklist_v56"
+    private const val KEY_APP_LOCK_ENABLED = "proxyan_app_lock_enabled_v56"
+    private const val KEY_APP_LOCK_BIOMETRIC = "proxyan_app_lock_biometric_v56"
+    private const val KEY_APP_LOCK_PIN_HASH = "proxyan_app_lock_pin_hash_v56"
+    private const val KEY_YOUTUBE_API_KEY = "proxyan_youtube_api_key_v57"
+    private const val KEY_MUSIC_FAVORITES = "proxyan_music_favorites_v57"
     private const val LOG_FILE = "proxyan.log"
+    private const val ACCESS_LOG_FILE = "xray_access.log"
 
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
@@ -1268,6 +1744,132 @@ object SharedStore {
         }
     }
 
+    fun loadCustomBlocklist(): String = synchronized(ioLock) { prefs.getString(KEY_CUSTOM_BLOCKLIST, "") ?: "" }
+
+    fun saveCustomBlocklist(raw: String) {
+        synchronized(ioLock) { prefs.edit().putString(KEY_CUSTOM_BLOCKLIST, raw).apply() }
+    }
+
+    fun customBlocklistRuleCount(): Int = NetworkDiagnostics.parseHostsBlocklist(loadCustomBlocklist()).size
+
+    var appLockEnabled: Boolean
+        get() = synchronized(ioLock) { prefs.getBoolean(KEY_APP_LOCK_ENABLED, false) }
+        set(v) { synchronized(ioLock) { prefs.edit().putBoolean(KEY_APP_LOCK_ENABLED, v).apply() } }
+
+    var appLockBiometricEnabled: Boolean
+        get() = synchronized(ioLock) { prefs.getBoolean(KEY_APP_LOCK_BIOMETRIC, false) }
+        set(v) { synchronized(ioLock) { prefs.edit().putBoolean(KEY_APP_LOCK_BIOMETRIC, v).apply() } }
+
+    var appLockPinHash: String
+        get() = synchronized(ioLock) { prefs.getString(KEY_APP_LOCK_PIN_HASH, "") ?: "" }
+        set(v) { synchronized(ioLock) { prefs.edit().putString(KEY_APP_LOCK_PIN_HASH, v).apply() } }
+
+    var youtubeApiKey: String
+        get() = synchronized(ioLock) { prefs.getString(KEY_YOUTUBE_API_KEY, "") ?: "" }
+        set(v) { synchronized(ioLock) { prefs.edit().putString(KEY_YOUTUBE_API_KEY, v.trim()).apply() } }
+
+    fun loadMusicFavorites(): MutableList<MusicTrack> = synchronized(ioLock) {
+        val raw = prefs.getString(KEY_MUSIC_FAVORITES, null) ?: return mutableListOf()
+        try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<MusicTrack>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(MusicTrack.fromJson(o))
+            }
+            list
+        } catch (_: Throwable) {
+            mutableListOf()
+        }
+    }
+
+    fun saveMusicFavorites(tracks: List<MusicTrack>) {
+        synchronized(ioLock) {
+            val arr = JSONArray()
+            tracks.forEach { arr.put(it.toJson()) }
+            prefs.edit().putString(KEY_MUSIC_FAVORITES, arr.toString()).apply()
+        }
+    }
+
+    val defaultAdFreeRadioStations: List<MusicTrack> = listOf(
+        MusicTrack(id = "radio_groove", title = "Groove Salad — Chill / Ambient", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/groovesalad-128-mp3", isLiveRadio = true),
+        MusicTrack(id = "radio_lofi", title = "Lush — Lofi & Mellow Vocals", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/lush-128-mp3", isLiveRadio = true),
+        MusicTrack(id = "radio_synth", title = "Vaporwaves — Synthwave / Focus", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/vaporwaves-128-mp3", isLiveRadio = true),
+        MusicTrack(id = "radio_drone", title = "Deep Space One — Học tập & Ngủ", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/deepspaceone-128-mp3", isLiveRadio = true),
+        MusicTrack(id = "radio_jazz", title = "Sonic Universe — Jazz / Nu-Jazz", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/sonicuniverse-128-mp3", isLiveRadio = true),
+        MusicTrack(id = "radio_pop", title = "PopTron — Indie Pop / Electro", channel = "SomaFM • Không quảng cáo 24/7", streamUrl = "https://ice1.somafm.com/poptron-128-mp3", isLiveRadio = true)
+    )
+
+    val defaultVnBankAndCommonPackages: List<String> = listOf(
+        "com.VCB", "com.vnpay.bidv", "com.vietinbank.ipay", "com.mbmobile",
+        "vn.com.techcombank.bb.app", "com.tpb.mb.gprsandroid", "com.vnpay.vpbankonline",
+        "com.vnpay.Agribank3g", "mobile.acb.com.vn", "com.sacombank.ewallet",
+        "com.mservice.momotransfer", "vn.com.vng.zalopay", "com.zing.zalo",
+        "com.vnid", "com.grabtaxi.passenger", "com.shopee.vn", "com.garena.game.kgvn"
+    )
+
+    fun trafficAccessLogPath(): String? {
+        if (!::appContext.isInitialized) return null
+        return File(appContext.filesDir, ACCESS_LOG_FILE).absolutePath
+    }
+
+    fun clearTrafficRecords() {
+        val p = trafficAccessLogPath() ?: return
+        try { File(p).writeText("") } catch (_: Throwable) {}
+    }
+
+    fun readTrafficRecords(maxItems: Int = 80): List<TrafficRecord> {
+        val p = trafficAccessLogPath() ?: return emptyList()
+        val f = File(p)
+        if (!f.exists()) return emptyList()
+        return try {
+            if (f.length() > 96 * 1024) {
+                val tail = f.readText().takeLast(64 * 1024)
+                f.writeText(tail)
+                parseXrayAccessLog(tail, maxItems)
+            } else {
+                parseXrayAccessLog(f.readText(), maxItems)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun parseXrayAccessLog(raw: String, maxItems: Int = 80): List<TrafficRecord> {
+        val records = mutableListOf<TrafficRecord>()
+        val lines = raw.lines().filter { it.isNotBlank() }
+        for (line in lines.asReversed()) {
+            val accIdx = line.indexOf("accepted ")
+            if (accIdx < 0) continue
+            val parts = line.split(" ").filter { it.isNotEmpty() }
+            val timePart = parts.getOrNull(1)?.take(8) ?: ""
+            val afterAcc = line.substring(accIdx + "accepted ".length)
+            val spaceIdx = afterAcc.indexOf(' ')
+            if (spaceIdx <= 0) continue
+            val target = afterAcc.substring(0, spaceIdx)
+            val proto: String
+            val hostPort: String
+            if (target.startsWith("tcp:") || target.startsWith("udp:")) {
+                proto = target.substring(0, 3).uppercase(Locale.US)
+                hostPort = target.substring(4)
+            } else {
+                proto = "TCP"
+                hostPort = target
+            }
+            val lastColon = hostPort.lastIndexOf(':')
+            val host = if (lastColon > 0) hostPort.substring(0, lastColon).trim('[', ']') else hostPort.trim('[', ']')
+            val port = if (lastColon > 0) hostPort.substring(lastColon + 1) else ""
+            if (host.isEmpty() || host == "127.0.0.1") continue
+            val arrowIdx = afterAcc.indexOf("-> ").takeIf { it >= 0 } ?: afterAcc.indexOf(">> ")
+            val outbound = if (arrowIdx >= 0) {
+                afterAcc.substring(arrowIdx + 3).takeWhile { it != ']' && it != ' ' && it != '\r' }
+            } else "proxy"
+            records.add(TrafficRecord(timePart, host, port, proto, outbound))
+            if (records.size >= maxItems) break
+        }
+        return records
+    }
+
     private fun logFile(): File? {
         if (!::appContext.isInitialized) return null
         return File(appContext.filesDir, LOG_FILE)
@@ -1288,12 +1890,14 @@ object SharedStore {
     }
 
     fun readLogs(maxLines: Int = 80): String {
+        val hideSecrets = try { loadConfig().hideLogSecrets } catch (_: Throwable) { false }
         synchronized(logLock) {
             val f = logFile() ?: return "Chưa có nhật ký kết nối."
             if (!f.exists()) return "Chưa có nhật ký kết nối."
             return try {
                 val lines = f.readText().split("\n").filter { it.isNotBlank() }
-                if (lines.isEmpty()) "Chưa có nhật ký kết nối." else lines.takeLast(maxLines).joinToString("\n")
+                val raw = if (lines.isEmpty()) "Chưa có nhật ký kết nối." else lines.takeLast(maxLines).joinToString("\n")
+                if (hideSecrets) NetworkDiagnostics.maskLogSecrets(raw) else raw
             } catch (_: Throwable) {
                 "Chưa có nhật ký kết nối."
             }
@@ -1332,9 +1936,9 @@ object SharedStore {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.versionName ?: "5.5"
+            info.versionName ?: "5.7"
         } catch (_: Throwable) {
-            "5.5"
+            "5.7"
         }
     }
 }

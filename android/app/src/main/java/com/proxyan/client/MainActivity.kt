@@ -17,6 +17,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -80,7 +81,7 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "5.5"
+    var currentVersion = "5.7"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""
@@ -100,6 +101,32 @@ class MainActivity : AppCompatActivity() {
 
     var isCheckingDnsUdp = false
     var dnsUdpResult: DnsUdpCheckSummary? = null
+
+    // v5.6 state
+    var isRunningDiagnostics = false
+    var fullDiagnostics: FullDiagnosticsSummary? = null
+    var isProbingMtu = false
+    var mtuProbeResult: MtuProbeResult? = null
+    var detectedCarrier: CarrierProfileInfo? = null
+    var detectedCarrierRaw = ""
+    var isDownloadingBlocklist = false
+    var blocklistImportStatus = ""
+    var blocklistUrlDraft = ""
+    var appLockPinDraft = ""
+    var appLockMessage = ""
+    @Volatile var appLocked = false
+    private var skipNextAutoLock = false
+    private var lockOverlayView: FrameLayout? = null
+    var appLockError = ""
+    // v5.7 state
+    var isGeneratingWarp = false
+    var isOptimizingSub = false
+    var trafficRecords: List<TrafficRecord> = emptyList()
+    var persistentMusicWebView: android.webkit.WebView? = null
+    var showMusicApiKeyBox = false
+    var optimizeWithCleanIp = false
+    private lateinit var hiddenMusicHost: FrameLayout
+    private val musicListener: () -> Unit = { refreshLiveLabels() }
 
     var logsText = "Chưa có nhật ký kết nối."
 
@@ -200,7 +227,12 @@ class MainActivity : AppCompatActivity() {
         tabIndex = intent?.getIntExtra("open_tab", 0) ?: 0
 
         buildRootLayout()
+        if (SharedStore.appLockEnabled && SharedStore.appLockPinHash.isNotEmpty()) {
+            appLocked = true
+        }
+        updateLockOverlay()
         VpnManager.addListener(vpnListener)
+        MusicController.addListener(musicListener)
         lastVpnStatus = VpnManager.status
         rebuildCurrentTab()
 
@@ -223,6 +255,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        skipNextAutoLock = false
+        updateLockOverlay()
+        SmartAutoVpnWatcher.scheduleEvaluate(this, 500L)
         val diskCfg = SharedStore.loadConfig()
         if (diskCfg != config) {
             config = diskCfg
@@ -240,8 +275,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !skipNextAutoLock && SharedStore.appLockEnabled && SharedStore.appLockPinHash.isNotEmpty()) {
+            appLocked = true
+            updateLockOverlay()
+        }
+    }
+
     override fun onDestroy() {
         VpnManager.removeListener(vpnListener)
+        MusicController.removeListener(musicListener)
         try { speedTester?.cancel() } catch (_: Throwable) {}
         cancelUpdateDownload()
         super.onDestroy()
@@ -262,12 +306,12 @@ class MainActivity : AppCompatActivity() {
             setPadding(Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 8))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 56))
         }
-        val labels = listOf("🏠 Trang chủ", "🧭 Quy tắc", "⚙️ Cài đặt")
+        val labels = listOf("🏠 Trang chủ", "🧭 Quy tắc", "⚙️ Cài đặt", "🎵 Nhạc")
         tabButtons = labels.mapIndexed { idx, label ->
             val tv = TextView(this).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 11f)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
                 setOnClickListener {
                     if (tabIndex != idx) {
@@ -281,17 +325,145 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(contentContainer)
         root.addView(bottomBar)
-        setContentView(root)
+        val wrapper = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        hiddenMusicHost = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(1, 1)
+        }
+        wrapper.addView(hiddenMusicHost)
+        wrapper.addView(root, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        lockOverlayView = buildAppLockOverlay()
+        wrapper.addView(lockOverlayView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(wrapper)
+    }
+
+    private fun buildAppLockOverlay(): FrameLayout {
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(AppColors.BG_DARK)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(Ui.dp(this@MainActivity, 24), Ui.dp(this@MainActivity, 24), Ui.dp(this@MainActivity, 24), Ui.dp(this@MainActivity, 24))
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        col.addView(Ui.text(this, "🔒", 44f, AppColors.CYAN).apply { gravity = Gravity.CENTER })
+        col.addView(Ui.text(this, "Proxyan đã khóa", 20f, AppColors.TEXT_MAIN, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        })
+        col.addView(Ui.text(this, "Nhập mã PIN 4 số để mở khóa", 12f, AppColors.TEXT_SUB).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@MainActivity, 4), 0, Ui.dp(this@MainActivity, 12))
+        })
+        val pinEt = Ui.editText(this, "", "PIN 4 chữ số", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD).apply {
+            gravity = Gravity.CENTER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+        }
+        col.addView(pinEt)
+        val errTv = Ui.text(this, "", 12f, AppColors.RED, bold = true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+        }
+        col.addView(errTv)
+        val unlockBtn = Ui.actionButton(this, "Mở khóa", AppColors.EMERALD, heightDp = 42, textSizeSp = 13f) {
+            val pin = pinEt.text.toString().trim()
+            if (verifyAppLockPin(pin)) {
+                appLocked = false
+                appLockError = ""
+                pinEt.setText("")
+                errTv.text = ""
+                updateLockOverlay()
+            } else {
+                appLockError = "Mã PIN không đúng. Vui lòng thử lại."
+                errTv.text = appLockError
+                pinEt.setText("")
+            }
+        }
+        (unlockBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(this@MainActivity, 10)
+        col.addView(unlockBtn)
+        overlay.addView(col)
+        return overlay
+    }
+
+    private fun updateLockOverlay() {
+        lockOverlayView?.visibility = if (appLocked) View.VISIBLE else View.GONE
+    }
+
+    fun hashCodePin(pin: String): String {
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            val bytes = md.digest("proxyan_v56_app_lock|$pin".toByteArray(Charsets.UTF_8))
+            bytes.joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    fun setAppLockPin(pin: String): Boolean {
+        val trimmed = pin.trim()
+        if (trimmed.length != 4 || !trimmed.all { it.isDigit() }) {
+            appLockError = "Mã PIN phải gồm đúng 4 chữ số."
+            return false
+        }
+        SharedStore.appLockPinHash = hashCodePin(trimmed)
+        SharedStore.appLockEnabled = true
+        SharedStore.appLockBiometricEnabled = false
+        appLocked = false
+        appLockError = ""
+        appLockMessage = "✓ Đã bật khóa ứng dụng bằng PIN 4 số."
+        updateLockOverlay()
+        return true
+    }
+
+    fun disableAppLock() {
+        SharedStore.appLockEnabled = false
+        SharedStore.appLockBiometricEnabled = false
+        SharedStore.appLockPinHash = ""
+        appLocked = false
+        appLockError = ""
+        appLockMessage = "Đã tắt khóa ứng dụng."
+        updateLockOverlay()
+    }
+
+    fun verifyAppLockPin(pin: String): Boolean {
+        val stored = SharedStore.appLockPinHash
+        if (stored.isEmpty()) {
+            appLocked = false
+            return true
+        }
+        return hashCodePin(pin) == stored
+    }
+
+    fun lockAppNow() {
+        if (SharedStore.appLockEnabled && SharedStore.appLockPinHash.isNotEmpty()) {
+            appLocked = true
+            appLockError = ""
+            updateLockOverlay()
+        }
     }
 
     fun rebuildCurrentTab() {
         liveUpdaters.clear()
+        // Preserve persistent WebView across tab switches so background YouTube music keeps playing seamlessly
+        persistentMusicWebView?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            if (tabIndex != 3 && ::hiddenMusicHost.isInitialized) {
+                hiddenMusicHost.removeAllViews()
+                hiddenMusicHost.addView(wv, FrameLayout.LayoutParams(1, 1))
+            }
+        }
         contentContainer.removeAllViews()
         logsText = SharedStore.readLogs()
         val view = when (tabIndex) {
             0 -> buildHomeTab()
             1 -> buildRoutingTab()
-            else -> buildSettingsTab()
+            2 -> buildSettingsTab()
+            else -> buildMusicTab()
         }
         contentContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         updateBottomTabs()
@@ -354,6 +526,7 @@ class MainActivity : AppCompatActivity() {
                 setBeepEnabled(false)
                 setOrientationLocked(false)
             }
+            skipNextAutoLock = true
             qrScanLauncher.launch(options)
         } catch (t: Throwable) {
             toast("Không mở được Camera quét QR: ${t.localizedMessage}")
@@ -361,6 +534,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun launchGalleryQr() {
+        skipNextAutoLock = true
         try { galleryQrLauncher.launch("image/*") } catch (t: Throwable) {
             toast("Không mở được Thư viện ảnh: ${t.localizedMessage}")
         }
@@ -374,6 +548,7 @@ class MainActivity : AppCompatActivity() {
         SmartAutoVpnWatcher.markManualUserAction()
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
+            skipNextAutoLock = true
             vpnPermissionLauncher.launch(prepare)
         } else {
             doStartVpn(false)
@@ -550,6 +725,28 @@ class MainActivity : AppCompatActivity() {
         next.udpNoiseLength = from.udpNoiseLength
         next.smartAutoVpnMode = from.smartAutoVpnMode
         next.trustedWifiSsids = from.trustedWifiSsids
+        next.wifiAutoOnSsids = from.wifiAutoOnSsids
+        next.carrierAutoProfile = from.carrierAutoProfile
+        next.autoDpiBypass = from.autoDpiBypass
+        next.scheduleEnabled = from.scheduleEnabled
+        next.scheduleStartMinute = from.scheduleStartMinute
+        next.scheduleEndMinute = from.scheduleEndMinute
+        next.dnsPrivacyMode = from.dnsPrivacyMode
+        next.enableFakeDns = from.enableFakeDns
+        next.adBlockLevel = from.adBlockLevel
+        next.allowDomains = from.allowDomains
+        next.hideLogSecrets = from.hideLogSecrets
+        next.gamingMode = from.gamingMode
+        next.smartSleep = from.smartSleep
+        next.perAppMode = from.perAppMode
+        next.perAppPackages = from.perAppPackages
+        next.chainEnabled = from.chainEnabled
+        next.chainEntryProfileId = from.chainEntryProfileId
+        next.serviceRoutingEnabled = from.serviceRoutingEnabled
+        next.serviceAiProfileId = from.serviceAiProfileId
+        next.serviceMediaProfileId = from.serviceMediaProfileId
+        next.serviceSocialProfileId = from.serviceSocialProfileId
+        next.enableTrafficInspector = from.enableTrafficInspector
         return next
     }
 
@@ -825,12 +1022,14 @@ class MainActivity : AppCompatActivity() {
 
     fun exportBackupFile() {
         val name = SharedStore.makeBackupFileName()
+        skipNextAutoLock = true
         try { backupCreateLauncher.launch(name) } catch (t: Throwable) {
             toast("Không mở được trình chọn tệp: ${t.localizedMessage}")
         }
     }
 
     fun importBackupFile() {
+        skipNextAutoLock = true
         try { backupOpenLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) } catch (t: Throwable) {
             toast("Không mở được trình chọn tệp: ${t.localizedMessage}")
         }
@@ -1088,6 +1287,338 @@ class MainActivity : AppCompatActivity() {
             isCheckingDnsUdp = false
             refreshLiveLabels()
         }
+    }
+
+    fun runFullDiagnostics() {
+        if (isRunningDiagnostics) return
+        isRunningDiagnostics = true
+        refreshLiveLabels()
+        NetworkChecker.runFullDiagnostics(
+            context = this,
+            isVpnConnected = VpnManager.status == VpnStatus.CONNECTED,
+            routingMode = config.routingMode
+        ) { summary ->
+            isRunningDiagnostics = false
+            fullDiagnostics = summary
+            detectedCarrierRaw = summary.carrierText
+            detectedCarrier = summary.carrierProfile
+            VpnManager.infoBanner = "🩺 Đã chẩn đoán xong • ${summary.carrierProfile?.carrierName ?: summary.carrierText}"
+            refreshLiveLabels()
+        }
+    }
+
+    fun probeMtu() {
+        if (isProbingMtu) return
+        isProbingMtu = true
+        refreshLiveLabels()
+        ioExec.execute {
+            val res = NetworkDiagnostics.probePathMtu()
+            runOnUiThread {
+                isProbingMtu = false
+                if (res != null) {
+                    mtuProbeResult = res
+                    VpnManager.infoBanner = "📡 MTU đường truyền ~${res.detectedMtu} → khuyến nghị TUN ${res.recommendedTunMtu}"
+                } else {
+                    VpnManager.lastError = "Không dò được MTU trên mạng hiện tại."
+                }
+                refreshLiveLabels()
+            }
+        }
+    }
+
+    fun detectCurrentCarrier() {
+        NetworkChecker.fetchPublicIp { result ->
+            result.onSuccess { info ->
+                val op = NetworkChecker.detectCarrierOperator(this, info.isp)
+                val prof = CarrierProfileDetector.detect(op)
+                detectedCarrierRaw = op.ifEmpty { info.isp }
+                detectedCarrier = prof
+                if (prof != null) {
+                    VpnManager.infoBanner = "📡 Nhận diện: ${prof.carrierName} • Gợi ý SNI: ${prof.recommendedSni}"
+                } else if (info.isp.isNotEmpty()) {
+                    VpnManager.infoBanner = "📡 Nhà mạng: ${info.isp}"
+                }
+                refreshLiveLabels()
+            }.onFailure {
+                VpnManager.lastError = "Không nhận diện được nhà mạng (thử lại khi đã có mạng)."
+                refreshLiveLabels()
+            }
+        }
+    }
+
+    fun applyCarrierSuggestion() {
+        val prof = detectedCarrier
+        if (prof == null) {
+            detectCurrentCarrier()
+            return
+        }
+        config.enableSpoofSni = true
+        config.spoofSni = prof.recommendedSni
+        config.spoofMode = SpoofSniMode.TLS_RECORD_SPLIT
+        config.enableTlsFragment = true
+        config.fragmentPackets = "tlshello"
+        config.fragmentLength = "50-100"
+        config.fragmentInterval = "10-20"
+        SharedStore.saveConfig(config)
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+        VpnManager.infoBanner = "📡 Đã áp gợi ý ${prof.carrierName}: SNI ${prof.recommendedSni} + Anti-DPI"
+        rebuildCurrentTab()
+    }
+
+    fun downloadBlocklist(url: String) {
+        if (isDownloadingBlocklist) return
+        isDownloadingBlocklist = true
+        blocklistImportStatus = "Đang tải danh sách chặn..."
+        refreshLiveLabels()
+        NetworkChecker.fetchBlocklistFromURL(url) { result ->
+            isDownloadingBlocklist = false
+            result.onSuccess { (rules, raw) ->
+                SharedStore.saveCustomBlocklist(raw)
+                blocklistImportStatus = "✓ Đã nạp ${rules.size} tên miền chặn"
+                VpnManager.infoBanner = blocklistImportStatus
+                if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+            }.onFailure { err ->
+                blocklistImportStatus = "✕ Lỗi tải: ${err.localizedMessage ?: "Không rõ"}"
+                VpnManager.lastError = blocklistImportStatus
+            }
+            refreshLiveLabels()
+        }
+    }
+
+    // MARK: - v5.7 Cloudflare WARP 1-Tap, Batch Sub Optimizer, Traffic Inspector & Per-App Picker
+
+    fun generateWarpProfile() {
+        if (isGeneratingWarp) return
+        isGeneratingWarp = true
+        VpnManager.lastError = null
+        VpnManager.infoBanner = "☁️ Đang tạo khóa Curve25519 & đăng ký Cloudflare WARP..."
+        refreshLiveLabels()
+        NetworkChecker.generateCloudflareWarpProfile { result ->
+            isGeneratingWarp = false
+            result.onSuccess { prof ->
+                profiles.removeAll { it.name == prof.name && it.config.protocolType == ProxyProtocol.WIREGUARD }
+                profiles.add(0, prof)
+                SharedStore.saveProfiles(profiles)
+                VpnManager.infoBanner = "☁️ Đã tạo & lưu profile Cloudflare WARP (WireGuard) miễn phí!"
+                rebuildCurrentTab()
+            }.onFailure { err ->
+                VpnManager.lastError = "Lỗi tạo WARP: ${err.localizedMessage ?: "Không rõ"}"
+                refreshLiveLabels()
+            }
+        }
+    }
+
+    fun optimizeAllSubs(applyCleanIpToSlowWs: Boolean) {
+        if (isOptimizingSub || profiles.isEmpty()) return
+        isOptimizingSub = true
+        VpnManager.infoBanner = "⚡ Đang tối ưu ${profiles.size} node (ping song song + lọc chết)..."
+        refreshLiveLabels()
+        val snapshot = profiles.map { it.copy(config = it.config.copyConfig()) }
+        val cfgSnap = config.copyConfig()
+        ioExec.execute {
+            val delays = mutableMapOf<String, Int>()
+            val xrayItems = snapshot.filter { it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty() }
+            if (xrayItems.isNotEmpty()) {
+                val res = XrayBridge.pingBatch(xrayItems.map { it.id to it.config }, cfgSnap, timeoutSec = 4)
+                for (item in xrayItems) {
+                    delays[item.id] = res[item.id] ?: -1
+                }
+            }
+            for (item in snapshot) {
+                if (item.config.protocolType.usesXrayCore && item.config.rawUri.isNotEmpty()) continue
+                val ms = NetworkChecker.probeHttp204ViaProxySync(item.config, timeoutMs = 3000, protect = true)
+                delays[item.id] = ms ?: -1
+            }
+
+            var bestCleanIp: String? = null
+            if (applyCleanIpToSlowWs) {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                NetworkChecker.scanCloudflareCleanIps { list ->
+                    bestCleanIp = list.firstOrNull()?.target
+                    latch.countDown()
+                }
+                try { latch.await(8, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Throwable) {}
+            }
+
+            val kept = mutableListOf<SavedProxyProfile>()
+            var removedDead = 0
+            var cleanIpUpdated = 0
+            for (p in snapshot) {
+                val ms = delays[p.id] ?: -1
+                if (ms <= 0 && !p.isPinned && p.subscriptionId != null) {
+                    removedDead++
+                    continue
+                }
+                if (applyCleanIpToSlowWs && bestCleanIp != null && ms > 300 && p.config.protocolType.usesXrayCore) {
+                    val fields = XrayNodeInspector.parse(p.config.rawUri, p.config.protocolType)
+                    if (fields != null && (fields.network == "ws" || fields.network == "httpupgrade" || fields.network == "xhttp") && fields.security == "tls") {
+                        val oldHost = fields.host
+                        if (!NetworkDiagnostics.isRawIPAddress(oldHost) && oldHost.isNotEmpty()) {
+                            if (fields.sni.isEmpty()) fields.sni = oldHost
+                            if (fields.wsHost.isEmpty()) fields.wsHost = oldHost
+                        }
+                        fields.host = bestCleanIp!!
+                        val rebuilt = XrayNodeInspector.buildUri(fields, p.name)
+                        if (rebuilt != null) {
+                            p.config.rawUri = rebuilt
+                            p.config.host = bestCleanIp!!
+                            cleanIpUpdated++
+                        }
+                    }
+                }
+                kept.add(p)
+            }
+            val finalList = if (kept.isEmpty()) snapshot else kept
+            val summary = "⚡ Tối ưu xong: xóa $removedDead node chết" +
+                if (cleanIpUpdated > 0) ", gắn Clean IP ${bestCleanIp.orEmpty()} cho $cleanIpUpdated node WS chậm" else ""
+
+            runOnUiThread {
+                isOptimizingSub = false
+                profiles.clear()
+                profiles.addAll(finalList)
+                profilePings.clear()
+                profilePings.putAll(delays)
+                SharedStore.saveProfiles(profiles)
+                recountSubGroupNodes()
+                VpnManager.infoBanner = summary
+                rebuildCurrentTab()
+            }
+        }
+    }
+
+    fun refreshTrafficRecords() {
+        trafficRecords = SharedStore.readTrafficRecords(80)
+        refreshLiveLabels()
+    }
+
+    fun clearTrafficRecords() {
+        SharedStore.clearTrafficRecords()
+        trafficRecords = emptyList()
+        refreshLiveLabels()
+    }
+
+    fun addInspectorDomainRule(host: String, target: String) {
+        val clean = host.trim()
+        if (clean.isEmpty()) return
+        fun appendUnique(existing: String): String {
+            val parts = existing.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            if (parts.none { it.equals(clean, ignoreCase = true) }) parts.add(clean)
+            return parts.joinToString(", ")
+        }
+        when (target) {
+            "allow" -> {
+                config.allowDomains = appendUnique(config.allowDomains)
+                VpnManager.infoBanner = "✓ Đã thêm $clean vào Allowlist (luôn đi thẳng)"
+            }
+            "direct" -> {
+                config.bypassDomains = appendUnique(config.bypassDomains)
+                VpnManager.infoBanner = "✓ Đã thêm $clean vào Đi thẳng (Bypass)"
+            }
+            "block" -> {
+                config.blockedDomains = appendUnique(config.blockedDomains)
+                VpnManager.infoBanner = "✓ Đã thêm $clean vào Blocklist (Chặn)"
+            }
+        }
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    }
+
+    fun showPerAppPickerDialog() {
+        val pm = packageManager
+        val intent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        val appItems = resolved
+            .mapNotNull { ri ->
+                val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == packageName) return@mapNotNull null
+                val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { pkg }
+                label to pkg
+            }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase(Locale.US) }
+
+        val selected = config.perAppPackages
+            .split(",", ";", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != packageName }
+            .toMutableSet()
+
+        val rootBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@MainActivity, 14), Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 14), Ui.dp(this@MainActivity, 6))
+        }
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var filterQuery = ""
+
+        fun renderApps() {
+            listBox.removeAllViews()
+            val q = filterQuery.trim().lowercase(Locale.US)
+            val filtered = appItems.filter { (lbl, pkg) ->
+                q.isEmpty() || lbl.lowercase(Locale.US).contains(q) || pkg.lowercase(Locale.US).contains(q)
+            }.sortedByDescending { selected.contains(it.second) }
+            for ((lbl, pkg) in filtered) {
+                val cb = android.widget.CheckBox(this).apply {
+                    text = "$lbl\n$pkg"
+                    setTextColor(AppColors.TEXT_MAIN)
+                    textSize = 12f
+                    isChecked = selected.contains(pkg)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) selected.add(pkg) else selected.remove(pkg)
+                    }
+                }
+                listBox.addView(cb)
+            }
+        }
+
+        val searchEt = Ui.editText(this, "", "Tìm tên app hoặc package...", InputType.TYPE_CLASS_TEXT) { v ->
+            filterQuery = v
+            renderApps()
+        }
+        rootBox.addView(searchEt)
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@MainActivity, 360)).apply {
+                topMargin = Ui.dp(this@MainActivity, 8)
+            }
+            addView(listBox)
+        }
+        rootBox.addView(scroll)
+        renderApps()
+
+        AlertDialog.Builder(this)
+            .setTitle("Chọn ứng dụng (${appItems.size} app)")
+            .setView(rootBox)
+            .setPositiveButton("Lưu (${selected.size})") { _, _ ->
+                config.perAppPackages = selected.sorted().joinToString(", ")
+                SharedStore.saveConfig(config)
+                saveConfigAndRefresh()
+                rebuildCurrentTab()
+            }
+            .setNeutralButton("Chọn app VN/Ngân hàng") { _, _ ->
+                val installedPkgs = appItems.map { it.second }.toSet()
+                for (p in SharedStore.defaultVnBankAndCommonPackages) {
+                    if (installedPkgs.contains(p)) selected.add(p)
+                }
+                config.perAppPackages = selected.sorted().joinToString(", ")
+                if (config.perAppMode == PerAppSplitMode.ALL) {
+                    config.perAppMode = PerAppSplitMode.BYPASS_SELECTED
+                }
+                SharedStore.saveConfig(config)
+                saveConfigAndRefresh()
+                VpnManager.infoBanner = "✓ Đã chọn ${selected.size} app VN/Ngân hàng đi thẳng"
+                rebuildCurrentTab()
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
     }
 
     fun runBugHostScan() {

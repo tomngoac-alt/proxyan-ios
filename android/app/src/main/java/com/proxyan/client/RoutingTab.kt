@@ -88,6 +88,262 @@ fun MainActivity.buildRoutingTab(): View {
     updateBanner()
     liveUpdaters.add { updateBanner() }
 
+    // ==================== 0. 1-TAP RULE PRESETS (v5.7) ====================
+    val presetCard = Ui.card(ctx, 14)
+    presetCard.addView(Ui.sectionTitle(ctx, "⚡ PRESET QUY TẮC 1 CHẠM (v5.7)", AppColors.CYAN))
+    presetCard.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 8)) })
+    val allPresets = RulePreset.values()
+    for (rowIdx in allPresets.indices step 2) {
+        val row = Ui.hRow(ctx).apply { setPadding(0, 0, 0, Ui.dp(ctx, 6)) }
+        for (colOffset in 0..1) {
+            val idx = rowIdx + colOffset
+            if (idx >= allPresets.size) break
+            val preset = allPresets[idx]
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 10, AppColors.BORDER_DARK, 1)
+                setPadding(Ui.dp(ctx, 9), Ui.dp(ctx, 8), Ui.dp(ctx, 9), Ui.dp(ctx, 8))
+                isClickable = true
+                setOnClickListener {
+                    preset.applyTo(config)
+                    SharedStore.saveConfig(config)
+                    saveConfigAndRefresh()
+                    VpnManager.infoBanner = "✓ Đã áp Preset: ${preset.title}"
+                    rebuildCurrentTab()
+                }
+            }
+            box.addView(Ui.text(ctx, preset.title, 12f, AppColors.TEXT_MAIN, bold = true))
+            box.addView(Ui.text(ctx, preset.subtitle, 9.5f, AppColors.TEXT_SUB).apply { setPadding(0, Ui.dp(ctx, 3), 0, 0) })
+            Ui.addRowItem(row, box, 1f, if (colOffset == 0) 0 else 8)
+        }
+        presetCard.addView(row)
+    }
+    root.addView(presetCard)
+
+    // ==================== 0A. PER-APP SPLIT TUNNELING (ANDROID v5.7) ====================
+    val perAppCard = Ui.card(ctx, 14)
+    perAppCard.addView(Ui.sectionTitle(ctx, "📱 CHỌN APP ĐI THẲNG / QUA VPN (PER-APP SPLIT TUNNELING)", AppColors.EMERALD))
+    perAppCard.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 8)) })
+    for (mode in PerAppSplitMode.values()) {
+        perAppCard.addView(selectableRow(ctx, mode.displayName, null, config.perAppMode == mode) {
+            config.perAppMode = mode
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+            rebuildCurrentTab()
+        })
+    }
+    val selectedAppCount = config.perAppPackages.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
+    val appBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 6), 0, 0) }
+    Ui.addRowItem(appBtnRow, Ui.actionButton(ctx, "📱 Chọn ứng dụng ($selectedAppCount đã chọn)", AppColors.BLUE, heightDp = 36, textSizeSp = 11.5f) {
+        showPerAppPickerDialog()
+    }, 1f)
+    Ui.addRowItem(appBtnRow, Ui.actionButton(ctx, "🇻🇳 Bỏ qua app VN/Bank", AppColors.EMERALD, heightDp = 36, textSizeSp = 11.5f) {
+        val existing = config.perAppPackages.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+        existing.addAll(SharedStore.defaultVnBankAndCommonPackages)
+        config.perAppPackages = existing.sorted().joinToString(", ")
+        config.perAppMode = PerAppSplitMode.BYPASS_SELECTED
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        VpnManager.infoBanner = "✓ Đã bật bỏ qua ${existing.size} app VN & Ngân hàng"
+        rebuildCurrentTab()
+    }, 1f, 8)
+    perAppCard.addView(appBtnRow)
+    root.addView(perAppCard)
+
+    // ==================== 0B. CLOUDFLARE WARP 1-TAP & BATCH SUB OPTIMIZER (v5.7) ====================
+    val warpOptCard = Ui.card(ctx, 14)
+    warpOptCard.addView(Ui.sectionTitle(ctx, "☁️ CLOUDFLARE WARP 1 CHẠM & TỐI ƯU TOÀN BỘ SUB (v5.7)", AppColors.EMERALD))
+    val warpBtn = Ui.actionButton(
+        ctx,
+        if (isGeneratingWarp) "⏳ Đang tạo WARP WireGuard..." else "☁️ Tạo profile Cloudflare WARP miễn phí (1 chạm)",
+        AppColors.BLUE,
+        heightDp = 38,
+        textSizeSp = 12f
+    ) {
+        generateWarpProfile()
+    }
+    (warpBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    warpOptCard.addView(warpBtn)
+    warpOptCard.addView(Ui.divider(ctx))
+    warpOptCard.addView(toggleRowBlock(
+        ctx,
+        "Tự gắn IP sạch Cloudflare cho node WS/TLS chậm (>300ms)",
+        null,
+        optimizeWithCleanIp
+    ) { v ->
+        optimizeWithCleanIp = v
+    })
+    val optSubBtn = Ui.actionButton(
+        ctx,
+        if (isOptimizingSub) "⏳ Đang ping & tối ưu Sub..." else "⚡ Tối ưu toàn bộ Sub (Ping + Xóa chết)",
+        AppColors.EMERALD,
+        heightDp = 38,
+        textSizeSp = 12f
+    ) {
+        optimizeAllSubs(optimizeWithCleanIp)
+    }
+    (optSubBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    warpOptCard.addView(optSubBtn)
+    liveUpdaters.add {
+        warpBtn.text = if (isGeneratingWarp) "⏳ Đang tạo WARP WireGuard..." else "☁️ Tạo profile Cloudflare WARP miễn phí (1 chạm)"
+        optSubBtn.text = if (isOptimizingSub) "⏳ Đang ping & tối ưu Sub..." else "⚡ Tối ưu toàn bộ Sub (Ping + Xóa chết)"
+    }
+    root.addView(warpOptCard)
+
+    // ==================== 0C. PROXY CHAIN (2-HOP) & MULTI-NODE SERVICE ROUTING (v5.7) ====================
+    fun profileNameById(idStr: String): String {
+        val clean = idStr.trim()
+        if (clean.isEmpty()) return "Mặc định (Node chính)"
+        return profiles.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.displayFlagAndName ?: "Mặc định (Node chính)"
+    }
+    fun showNodePicker(title: String, onPicked: (String) -> Unit) {
+        val labels = (listOf("Mặc định (Không chọn)") + profiles.map { it.displayFlagAndName }).toTypedArray()
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle(title)
+            .setItems(labels) { _, which ->
+                val chosenId = if (which == 0) "" else profiles[which - 1].id
+                onPicked(chosenId)
+                SharedStore.saveConfig(config)
+                saveConfigAndRefresh()
+                rebuildCurrentTab()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+    fun nodePickerRow(title: String, currentId: String, onPicked: (String) -> Unit): LinearLayout {
+        val r = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 6), 0, 0) }
+        Ui.addRowItem(r, Ui.text(ctx, title, 12f, AppColors.TEXT_SUB, bold = true), 1f)
+        r.addView(Ui.smallButton(ctx, profileNameById(currentId), AppColors.PILL_DARK, AppColors.CYAN, 30) {
+            showNodePicker(title, onPicked)
+        })
+        return r
+    }
+
+    val chainCard = Ui.card(ctx, 14)
+    chainCard.addView(Ui.sectionTitle(ctx, "🔗 BẮC CẦU 2 TẦNG (PROXY CHAIN) & ĐỊNH TUYẾN ĐA NODE (v5.7)", AppColors.CYAN))
+    chainCard.addView(toggleRowBlock(
+        ctx,
+        "Bật Bắc cầu 2 tầng (Entry → Exit Node)",
+        "Lưu lượng đi qua Node trung gian (Entry) trước khi tới Node chính (Exit) bằng Xray proxySettings.",
+        config.chainEnabled
+    ) { v ->
+        config.chainEnabled = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    })
+    if (config.chainEnabled) {
+        chainCard.addView(nodePickerRow("Node trung gian (Entry):", config.chainEntryProfileId) { config.chainEntryProfileId = it })
+    }
+    chainCard.addView(Ui.divider(ctx))
+    chainCard.addView(toggleRowBlock(
+        ctx,
+        "Định tuyến đa node theo dịch vụ (AI / Media / Mạng XH)",
+        null,
+        config.serviceRoutingEnabled
+    ) { v ->
+        config.serviceRoutingEnabled = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        rebuildCurrentTab()
+    })
+    if (config.serviceRoutingEnabled) {
+        chainCard.addView(nodePickerRow("🤖 AI (ChatGPT/Claude/Gemini):", config.serviceAiProfileId) { config.serviceAiProfileId = it })
+        chainCard.addView(nodePickerRow("🎬 Media (YouTube/TikTok/Netflix):", config.serviceMediaProfileId) { config.serviceMediaProfileId = it })
+        chainCard.addView(nodePickerRow("💬 XH (Telegram/Discord/FB/X):", config.serviceSocialProfileId) { config.serviceSocialProfileId = it })
+    }
+    root.addView(chainCard)
+
+    // ==================== 0D. LIVE TRAFFIC / DOMAIN INSPECTOR (v5.7) ====================
+    val inspCard = Ui.card(ctx, 14)
+    val inspTop = Ui.hRow(ctx)
+    Ui.addRowItem(inspTop, Ui.sectionTitle(ctx, "🔎 GIÁM SÁT TÊN MIỀN TRỰC TIẾP (TRAFFIC INSPECTOR)", AppColors.EMERALD), 1f)
+    inspTop.addView(Ui.smallButton(ctx, "Làm mới", AppColors.PILL_DARK, AppColors.CYAN, 28) {
+        refreshTrafficRecords()
+    })
+    inspTop.addView(Ui.smallButton(ctx, "Xóa", AppColors.PILL_DARK, AppColors.RED, 28) {
+        clearTrafficRecords()
+    }.apply { Ui.setMargins(this, 6, 0, 0, 0) })
+    inspCard.addView(inspTop)
+    inspCard.addView(toggleRowBlock(
+        ctx,
+        "Ghi nhận tên miền đang kết nối (Xray Access Log)",
+        null,
+        config.enableTrafficInspector
+    ) { v ->
+        config.enableTrafficInspector = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
+    val inspBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    inspCard.addView(inspBox)
+    fun renderTrafficInspector() {
+        inspBox.removeAllViews()
+        if (trafficRecords.isEmpty()) {
+            inspBox.addView(Ui.text(
+                ctx,
+                if (config.enableTrafficInspector) "Bật kết nối VPN rồi bấm Làm mới để xem tên miền đi qua Proxy / Direct / Block."
+                else "Bật công tắc trên và kết nối lại VPN để theo dõi & chặn/cho phép tên miền 1 chạm.",
+                11f,
+                AppColors.TEXT_SUB
+            ))
+            return
+        }
+        for (rec in trafficRecords.take(20)) {
+            val badgeBg = when (rec.outboundTag) {
+                "block" -> AppColors.RED
+                "direct" -> AppColors.EMERALD
+                else -> AppColors.BLUE
+            }
+            val itemBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 8)
+                setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 7), Ui.dp(ctx, 8), Ui.dp(ctx, 7))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(ctx, 6)
+                }
+            }
+            val topLine = Ui.hRow(ctx)
+            val tagTv = TextView(ctx).apply {
+                text = rec.outboundTag.uppercase(java.util.Locale.US)
+                setTextColor(AppColors.TEXT_MAIN)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                background = Ui.roundedBg(ctx, badgeBg, 4)
+                setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 2), Ui.dp(ctx, 6), Ui.dp(ctx, 2))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = Ui.dp(ctx, 6)
+                }
+            }
+            topLine.addView(tagTv)
+            Ui.addRowItem(topLine, Ui.text(ctx, "${rec.host}${if (rec.port.isEmpty()) "" else ":${rec.port}"}", 11.5f, AppColors.TEXT_MAIN, bold = true, mono = true), 1f)
+            topLine.addView(Ui.text(ctx, rec.time, 9.5f, AppColors.TEXT_SUB, mono = true).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+            itemBox.addView(topLine)
+            val actRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 6), 0, 0) }
+            actRow.addView(Ui.smallButton(ctx, "✓ Allow", AppColors.BG_DARK, AppColors.EMERALD, 26) {
+                addInspectorDomainRule(rec.host, "allow")
+            })
+            actRow.addView(Ui.smallButton(ctx, "→ Direct", AppColors.BG_DARK, AppColors.CYAN, 26) {
+                addInspectorDomainRule(rec.host, "direct")
+            }.apply { Ui.setMargins(this, 6, 0, 0, 0) })
+            actRow.addView(Ui.smallButton(ctx, "✕ Block", AppColors.BG_DARK, AppColors.RED, 26) {
+                addInspectorDomainRule(rec.host, "block")
+            }.apply { Ui.setMargins(this, 6, 0, 0, 0) })
+            itemBox.addView(actRow)
+            inspBox.addView(itemBox)
+        }
+    }
+    renderTrafficInspector()
+    liveUpdaters.add { renderTrafficInspector() }
+    root.addView(inspCard)
+
     // ==================== 1. ROUTING MODE ====================
     val routeCard = Ui.card(ctx, 14)
     routeCard.addView(Ui.sectionTitle(ctx, "CHẾ ĐỘ ĐỊNH TUYẾN (SPLIT TUNNELING)"))
@@ -292,6 +548,59 @@ fun MainActivity.buildRoutingTab(): View {
     liveUpdaters.add { renderScanResults() }
     root.addView(scanCard)
 
+    // ==================== 2C. CARRIER AUTO-PROFILE (v5.6) ====================
+    val carrierCard = Ui.card(ctx, 14)
+    carrierCard.addView(Ui.sectionTitle(ctx, "📡 TỰ ĐỘNG NHẬN DIỆN NHÀ MẠNG (CARRIER AUTO-PROFILE)", AppColors.CYAN))
+    carrierCard.addView(toggleRowBlock(
+        ctx,
+        "Tự nhận diện & gợi ý tối ưu theo nhà mạng",
+        "Nhận diện Viettel, VNPT/VinaPhone, FPT, MobiFone, Vietnamobile, CMC từ IP công khai để gợi ý SNI, Bug Host và Clean IP tối ưu.",
+        config.carrierAutoProfile
+    ) { v ->
+        config.carrierAutoProfile = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
+    val detectCarrierBtn = Ui.actionButton(ctx, "📡 Nhận diện nhà mạng ngay", AppColors.BLUE, heightDp = 36, textSizeSp = 12f) {
+        detectCurrentCarrier()
+    }
+    (detectCarrierBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    carrierCard.addView(detectCarrierBtn)
+    val carrierInfoBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    carrierCard.addView(carrierInfoBox)
+    fun renderCarrierUi() {
+        carrierInfoBox.removeAllViews()
+        val prof = detectedCarrier
+        if (prof != null) {
+            val box = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 9)
+                setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 10), Ui.dp(ctx, 8))
+            }
+            box.addView(Ui.text(ctx, "Nhà mạng: ${prof.carrierName}", 13f, AppColors.EMERALD, bold = true))
+            box.addView(Ui.text(ctx, "SNI gợi ý: ${prof.recommendedSni}", 12f, AppColors.TEXT_MAIN, bold = true, mono = true).apply { setPadding(0, Ui.dp(ctx, 4), 0, 0) })
+            box.addView(Ui.text(ctx, "Bug Host: ${prof.recommendedBugHosts.joinToString(", ")}", 11f, AppColors.TEXT_SUB, mono = true).apply { setPadding(0, Ui.dp(ctx, 3), 0, 0) })
+            box.addView(Ui.text(ctx, "Clean IP: ${prof.recommendedCleanIps.joinToString(", ")}", 11f, AppColors.TEXT_SUB, mono = true).apply { setPadding(0, Ui.dp(ctx, 3), 0, 0) })
+            box.addView(Ui.text(ctx, "💡 ${prof.tip}", 11f, AppColors.TEXT_SUB).apply { setPadding(0, Ui.dp(ctx, 4), 0, 0) })
+            val applyBtn = Ui.actionButton(ctx, "⚡ Áp SNI + Anti-DPI theo nhà mạng", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
+                applyCarrierSuggestion()
+            }
+            (applyBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+            box.addView(applyBtn)
+            carrierInfoBox.addView(box)
+        } else if (detectedCarrierRaw.isNotEmpty()) {
+            carrierInfoBox.addView(Ui.text(ctx, "Nhà mạng: $detectedCarrierRaw", 12f, AppColors.TEXT_MAIN, bold = true))
+        }
+    }
+    renderCarrierUi()
+    liveUpdaters.add { renderCarrierUi() }
+    root.addView(carrierCard)
+
     // ==================== 3. ANTI-DPI FRAGMENT ====================
     val fragCard = Ui.card(ctx, 14)
     fragCard.addView(Ui.sectionTitle(ctx, "PHÂN MẢNH FIREWALL (CHỐNG DPI / CHẶN — FINALMASK)", AppColors.EMERALD))
@@ -306,6 +615,17 @@ fun MainActivity.buildRoutingTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
         rebuildCurrentTab()
+    })
+
+    fragCard.addView(toggleRowBlock(
+        ctx,
+        "Tự động vượt chặn DPI (Auto-DPI Bypass)",
+        "Nếu kết nối được nhưng đường truyền bị chặn/đứt và chưa bật chống DPI, tự bật Fragment + Auto Spoof SNI một lần và kết nối lại.",
+        config.autoDpiBypass
+    ) { v ->
+        config.autoDpiBypass = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
     })
 
     if (config.enableTlsFragment) {
@@ -514,6 +834,31 @@ fun MainActivity.buildRoutingTab(): View {
             }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) })
         }
     }
+
+    autoCard.addView(Ui.divider(ctx))
+    autoCard.addView(labelText(ctx, "Tự động bật VPN khi vào các Wi-Fi chỉ định (SSID, phân cách bằng dấu phẩy):"))
+    autoCard.addView(Ui.editText(
+        ctx,
+        config.wifiAutoOnSsids,
+        "vd: Nha_Cap, Quan_5G",
+        InputType.TYPE_CLASS_TEXT
+    ) { value ->
+        config.wifiAutoOnSsids = value
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
+    val curSsidForAuto = NetworkDiagnostics.currentConnectedWifiSsid(ctx)
+    if (!curSsidForAuto.isNullOrEmpty()) {
+        autoCard.addView(Ui.smallButton(ctx, "➕ Thêm Wi-Fi hiện tại ($curSsidForAuto)", AppColors.PILL_DARK, AppColors.CYAN, 30) {
+            val existing = config.wifiAutoOnSsids.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+            if (existing.none { it.equals(curSsidForAuto, ignoreCase = true) }) existing.add(curSsidForAuto)
+            config.wifiAutoOnSsids = existing.joinToString(", ")
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+            SmartAutoVpnWatcher.scheduleEvaluate(ctx, 300L)
+            rebuildCurrentTab()
+        }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) })
+    }
     root.addView(autoCard)
 
     // ==================== 5. TUNNEL OPTIONS ====================
@@ -529,10 +874,16 @@ fun MainActivity.buildRoutingTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
     })
-    tunCard.addView(toggleRowBlock(ctx, "Chặn quảng cáo & tracker (AdBlock Quốc tế + VN)", null, config.blockAds) { v ->
-        config.blockAds = v
+    tunCard.addView(toggleRowBlock(ctx, "🎮 Chế độ Gaming (TCP Keep-Alive nhanh, giảm ping)", null, config.gamingMode) { v ->
+        config.gamingMode = v
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
+    })
+    tunCard.addView(toggleRowBlock(ctx, "🌙 Tiết kiệm pin / Ngủ thông minh (Smart Sleep)", null, config.smartSleep) { v ->
+        config.smartSleep = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
     })
     tunCard.addView(toggleRowBlock(ctx, "Tự kết nối lại sau khi khởi động máy / khóa máy", null, config.onDemandKeepAlive) { v ->
         config.onDemandKeepAlive = v
@@ -631,6 +982,18 @@ fun MainActivity.buildRoutingTab(): View {
         rebuildCurrentTab()
     })
     blockCard.addView(blockHead)
+
+    blockCard.addView(labelText(ctx, "Mức chặn quảng cáo & tracker tự động:"))
+    for (level in AdBlockLevel.values()) {
+        blockCard.addView(selectableRow(ctx, level.shortLabel, level.detailLabel, config.adBlockLevel == level) {
+            config.adBlockLevel = level
+            config.blockAds = level != AdBlockLevel.OFF
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+            rebuildCurrentTab()
+        })
+    }
+
     blockCard.addView(Ui.editText(
         ctx,
         config.blockedDomains,
@@ -641,6 +1004,64 @@ fun MainActivity.buildRoutingTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
     }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) })
+
+    blockCard.addView(Ui.divider(ctx))
+    blockCard.addView(labelText(ctx, "Danh sách cho phép (Allowlist — luôn đi thẳng, ưu tiên trước chặn):"))
+    blockCard.addView(Ui.editText(
+        ctx,
+        config.allowDomains,
+        "vd: zalo.me, momo.vn, *.vietcombank.com.vn",
+        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+    ) { value ->
+        config.allowDomains = value
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
+
+    blockCard.addView(Ui.divider(ctx))
+    blockCard.addView(labelText(ctx, "Nhập Hosts/AdGuard Blocklist từ URL (tối đa 8000 tên miền):"))
+    val blockUrlRow = Ui.hRow(ctx)
+    val blockUrlEt = Ui.editText(
+        ctx,
+        blocklistUrlDraft,
+        "https://.../hosts.txt",
+        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+    ) { v ->
+        blocklistUrlDraft = v
+    }
+    Ui.addRowItem(blockUrlRow, blockUrlEt, 1f)
+    val blockDlBtn = Ui.smallButton(ctx, if (isDownloadingBlocklist) "⏳" else "Tải", AppColors.BLUE, AppColors.TEXT_MAIN, 40) {
+        downloadBlocklist(blocklistUrlDraft)
+    }.apply { Ui.setMargins(this, 8, 0, 0, 0) }
+    blockUrlRow.addView(blockDlBtn)
+    blockCard.addView(blockUrlRow)
+    val blockStatusBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 6)
+        }
+    }
+    blockCard.addView(blockStatusBox)
+    fun renderBlockStatus() {
+        blockStatusBox.removeAllViews()
+        blockDlBtn.text = if (isDownloadingBlocklist) "⏳" else "Tải"
+        val count = SharedStore.customBlocklistRuleCount()
+        if (count > 0 || blocklistImportStatus.isNotEmpty()) {
+            val row = Ui.hRow(ctx)
+            val msg = blocklistImportStatus.ifEmpty { "Đang dùng $count tên miền từ URL" }
+            Ui.addRowItem(row, Ui.text(ctx, msg, 11f, AppColors.CYAN, bold = true), 1f)
+            if (count > 0) {
+                row.addView(Ui.smallButton(ctx, "Xóa", AppColors.PILL_DARK, AppColors.RED, 28) {
+                    SharedStore.saveCustomBlocklist("")
+                    blocklistImportStatus = "Đã xóa danh sách chặn nhập từ URL"
+                    renderBlockStatus()
+                })
+            }
+            blockStatusBox.addView(row)
+        }
+    }
+    renderBlockStatus()
+    liveUpdaters.add { renderBlockStatus() }
     root.addView(blockCard)
 
     // ==================== 6. DNS ====================
@@ -683,6 +1104,27 @@ fun MainActivity.buildRoutingTab(): View {
         Ui.addRowItem(dnsRow, btn, 1f, if (idx == 0) 0 else 8)
     }
     dnsCard.addView(dnsRow)
+
+    dnsCard.addView(Ui.divider(ctx))
+    dnsCard.addView(labelText(ctx, "Chế độ mã hóa DNS (DNS Privacy):"))
+    for (mode in DnsPrivacyMode.values()) {
+        dnsCard.addView(selectableRow(ctx, mode.shortLabel, mode.detailLabel, config.dnsPrivacyMode == mode) {
+            config.dnsPrivacyMode = mode
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+            rebuildCurrentTab()
+        })
+    }
+    dnsCard.addView(toggleRowBlock(
+        ctx,
+        "FakeDNS (tránh rò rỉ DNS, tự hồi phục nếu lỗi)",
+        null,
+        config.enableFakeDns
+    ) { v ->
+        config.enableFakeDns = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
     root.addView(dnsCard)
 
     // ==================== 6B. DNS LEAK & STUN UDP CHECK (v5.5) ====================
@@ -747,6 +1189,34 @@ fun MainActivity.buildRoutingTab(): View {
         Ui.addRowItem(mtuRow, btn, 1f, if (idx == 0) 0 else 6)
     }
     mtuCard.addView(mtuRow)
+    val mtuProbeBtn = Ui.actionButton(ctx, if (isProbingMtu) "⏳ Đang dò MTU đường truyền..." else "📡 Dò MTU tự động (Path MTU)", AppColors.EMERALD, heightDp = 36, textSizeSp = 12f) {
+        if (!isProbingMtu) probeMtu()
+    }
+    (mtuProbeBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    mtuCard.addView(mtuProbeBtn)
+    val mtuResBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    mtuCard.addView(mtuResBox)
+    fun renderMtuProbe() {
+        mtuProbeBtn.text = if (isProbingMtu) "⏳ Đang dò MTU đường truyền..." else "📡 Dò MTU tự động (Path MTU)"
+        mtuResBox.removeAllViews()
+        val res = mtuProbeResult ?: return
+        val row = Ui.hRow(ctx)
+        Ui.addRowItem(row, Ui.text(ctx, "MTU phát hiện: ${res.detectedMtu} → TUN khuyến nghị: ${res.recommendedTunMtu}", 11f, AppColors.CYAN, bold = true, mono = true), 1f)
+        row.addView(Ui.smallButton(ctx, "Áp dụng", AppColors.BLUE, AppColors.TEXT_MAIN, 28) {
+            config.mtu = res.recommendedTunMtu
+            SharedStore.saveConfig(config)
+            VpnManager.infoBanner = "✓ Đã áp MTU ${res.recommendedTunMtu}"
+            rebuildCurrentTab()
+        })
+        mtuResBox.addView(row)
+    }
+    renderMtuProbe()
+    liveUpdaters.add { renderMtuProbe() }
     root.addView(mtuCard)
 
     // ==================== 8. CUSTOM BYPASS DOMAINS ====================

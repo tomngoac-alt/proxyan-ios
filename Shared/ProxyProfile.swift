@@ -110,6 +110,261 @@ public enum SmartAutoVpnMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public enum DnsPrivacyMode: String, Codable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case doh = "doh"
+    case doq = "doq"
+    case plain = "plain"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .auto: return "Tự động"
+        case .doh: return "DoH (HTTPS 443)"
+        case .doq: return "DoQ (QUIC/TLS 853)"
+        case .plain: return "UDP/TCP thường"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .auto: return "IP phổ biến tự bọc DoH, còn lại giữ nguyên"
+        case .doh: return "Mã hóa toàn bộ truy vấn DNS qua HTTPS (443) — khuyến nghị"
+        case .doq: return "Mã hóa DNS qua QUIC + TLS 1.3 (UDP 853)"
+        case .plain: return "DNS UDP/TCP truyền thống (nhanh, không mã hóa)"
+        }
+    }
+}
+
+public enum AdBlockLevel: String, Codable, CaseIterable, Identifiable {
+    case off = "off"
+    case basic = "basic"
+    case aggressive = "aggressive"
+
+    public var id: String { rawValue }
+
+    public var shortLabel: String {
+        switch self {
+        case .off: return "Tắt"
+        case .basic: return "Cơ bản"
+        case .aggressive: return "Mạnh + Mã độc"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .off: return "Không chặn quảng cáo tự động"
+        case .basic: return "Chặn quảng cáo & tracker phổ biến (Quốc tế + VN)"
+        case .aggressive: return "Chặn mạnh: quảng cáo, tracker, telemetry, mã độc & lừa đảo"
+        }
+    }
+}
+
+public enum PerAppSplitMode: String, Codable, CaseIterable, Identifiable {
+    case all = "all"
+    case bypassSelected = "bypass_selected"
+    case onlySelected = "only_selected"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .all: return "Tất cả ứng dụng qua VPN"
+        case .bypassSelected: return "Bỏ qua các ứng dụng đã chọn (Đi thẳng)"
+        case .onlySelected: return "Chỉ các ứng dụng đã chọn qua VPN"
+        }
+    }
+}
+
+public enum RulePreset: String, CaseIterable, Identifiable {
+    case gaming = "gaming"
+    case streaming = "streaming"
+    case mobile4g = "mobile_4g"
+    case privacy = "privacy"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .gaming: return "🎮 Gaming ping thấp"
+        case .streaming: return "🎬 Xem phim / TikTok"
+        case .mobile4g: return "📡 4G vượt bóp"
+        case .privacy: return "🛡 Bảo mật tối đa"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .gaming: return "Bỏ qua VN • Gaming Mode • UDP • Mux 4 • DNS DoH"
+        case .streaming: return "Bỏ qua VN • AdBlock Cơ bản • Mux 8 • DoH • MTU 1500"
+        case .mobile4g: return "Auto-DPI • Fragment Magic • Auto Spoof • UDP Noise"
+        case .privacy: return "Toàn cục • DoH + FakeDNS • AdBlock Mạnh • Ẩn Log"
+        }
+    }
+
+    public func apply(to cfg: inout ProxyConfigModel) {
+        switch self {
+        case .gaming:
+            cfg.routingMode = .bypassVN
+            cfg.enableUdp = true
+            cfg.gamingMode = true
+            cfg.smartSleep = false
+            cfg.enableMux = true
+            cfg.muxConcurrency = 4
+            cfg.enableTlsFragment = false
+            cfg.dnsPrivacyMode = .doh
+            cfg.adBlockLevel = .basic
+            cfg.blockAds = true
+        case .streaming:
+            cfg.routingMode = .bypassVN
+            cfg.enableUdp = true
+            cfg.gamingMode = false
+            cfg.enableMux = true
+            cfg.muxConcurrency = 8
+            cfg.dnsPrivacyMode = .doh
+            cfg.adBlockLevel = .basic
+            cfg.blockAds = true
+            cfg.mtu = 1500
+        case .mobile4g:
+            cfg.routingMode = .bypassVN
+            cfg.autoDpiBypass = true
+            cfg.autoSpoofSni = true
+            cfg.enableTlsFragment = true
+            cfg.fragmentPackets = "tlshello"
+            cfg.fragmentLength = "50-100"
+            cfg.fragmentInterval = "10-20"
+            cfg.enableUdpNoise = true
+            cfg.udpNoiseLength = "16-64"
+            cfg.dnsPrivacyMode = .doh
+        case .privacy:
+            cfg.routingMode = .global
+            cfg.dnsPrivacyMode = .doh
+            cfg.enableFakeDns = true
+            cfg.adBlockLevel = .aggressive
+            cfg.blockAds = true
+            cfg.hideLogSecrets = true
+            cfg.autoDpiBypass = true
+        }
+    }
+}
+
+public struct TrafficRecord: Identifiable, Equatable {
+    public let id: String
+    public let time: String
+    public let host: String
+    public let port: String
+    public let proto: String
+    public let outboundTag: String
+
+    public init(time: String, host: String, port: String, proto: String, outboundTag: String) {
+        self.id = "\(time)|\(host)|\(port)|\(outboundTag)"
+        self.time = time
+        self.host = host
+        self.port = port
+        self.proto = proto
+        self.outboundTag = outboundTag
+    }
+}
+
+public struct MusicTrack: Codable, Identifiable, Equatable {
+    public let id: String
+    public let videoId: String
+    public let title: String
+    public let channel: String
+    public let thumbnailUrl: String
+    public let streamUrl: String
+    public let isLiveRadio: Bool
+
+    public init(
+        id: String? = nil,
+        videoId: String = "",
+        title: String,
+        channel: String,
+        thumbnailUrl: String = "",
+        streamUrl: String = "",
+        isLiveRadio: Bool = false
+    ) {
+        self.id = id ?? (videoId.isEmpty ? streamUrl : videoId)
+        self.videoId = videoId
+        self.title = title
+        self.channel = channel
+        self.thumbnailUrl = thumbnailUrl
+        self.streamUrl = streamUrl
+        self.isLiveRadio = isLiveRadio
+    }
+}
+
+public struct CarrierProfileInfo: Equatable {
+    public let carrierName: String
+    public let recommendedSni: String
+    public let recommendedBugHosts: [String]
+    public let recommendedCleanIps: [String]
+    public let tip: String
+}
+
+public enum CarrierProfileDetector {
+    public static func detect(ispOrOperator raw: String) -> CarrierProfileInfo? {
+        let s = raw.lowercased()
+        guard !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        if s.contains("viettel") || s.contains("tv360") {
+            return CarrierProfileInfo(
+                carrierName: "Viettel",
+                recommendedSni: "tv360.vn",
+                recommendedBugHosts: ["tv360.vn", "vietteltelecom.vn", "www.speedtest.com", "m.tiktok.com"],
+                recommendedCleanIps: ["104.18.22.45", "172.67.72.164", "162.159.36.1"],
+                tip: "Viettel 4G thường qua tốt với SNI tv360.vn / vietteltelecom.vn hoặc Bug Host Speedtest."
+            )
+        }
+        if s.contains("vnpt") || s.contains("vina") {
+            return CarrierProfileInfo(
+                carrierName: "VNPT / VinaPhone",
+                recommendedSni: "vnpt.com.vn",
+                recommendedBugHosts: ["vnpt.com.vn", "zingmp3.vn", "www.speedtest.com", "m.youtube.com"],
+                recommendedCleanIps: ["104.16.132.229", "172.64.80.1", "1.1.1.1"],
+                tip: "VNPT / VinaPhone ưu tiên SNI vnpt.com.vn hoặc zingmp3.vn, kèm bật Auto Spoof SNI."
+            )
+        }
+        if s.contains("fpt") {
+            return CarrierProfileInfo(
+                carrierName: "FPT Telecom",
+                recommendedSni: "fptplay.net",
+                recommendedBugHosts: ["fptplay.net", "www.speedtest.com", "m.tiktok.com", "m.youtube.com"],
+                recommendedCleanIps: ["104.17.112.188", "104.26.10.78", "1.1.1.1"],
+                tip: "FPT ưu tiên SNI fptplay.net hoặc Speedtest; bật Fragment nếu bị chặn TLS."
+            )
+        }
+        if s.contains("mobi") || s.contains("mobifone") {
+            return CarrierProfileInfo(
+                carrierName: "MobiFone",
+                recommendedSni: "m.tiktok.com",
+                recommendedBugHosts: ["m.tiktok.com", "m.youtube.com", "www.speedtest.com", "zalo.me"],
+                recommendedCleanIps: ["104.18.38.120", "172.66.40.115", "1.0.0.1"],
+                tip: "MobiFone thường chặn mạnh TLS — nên bật SNI m.tiktok.com + Tách Record."
+            )
+        }
+        if s.contains("vietnamobile") || s.contains("wintel") {
+            return CarrierProfileInfo(
+                carrierName: "Vietnamobile",
+                recommendedSni: "www.speedtest.com",
+                recommendedBugHosts: ["www.speedtest.com", "m.tiktok.com", "m.youtube.com"],
+                recommendedCleanIps: ["104.16.132.229", "162.159.36.1"],
+                tip: "Vietnamobile ưu tiên Speedtest/YouTube kèm Fragment Magic Chuẩn."
+            )
+        }
+        if s.contains("cmc") {
+            return CarrierProfileInfo(
+                carrierName: "CMC Telecom",
+                recommendedSni: "m.youtube.com",
+                recommendedBugHosts: ["m.youtube.com", "www.speedtest.com", "m.tiktok.com"],
+                recommendedCleanIps: ["172.67.180.55", "188.114.96.3", "1.1.1.1"],
+                tip: "CMC Telecom ưu tiên YouTube/Speedtest SNI."
+            )
+        }
+        return nil
+    }
+}
+
 public struct ProxyConfigModel: Codable, Equatable {
     public var protocolType: ProxyProtocol
     public var rawUri: String
@@ -151,6 +406,30 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var udpNoiseLength: String
     public var smartAutoVpnMode: SmartAutoVpnMode
     public var trustedWifiSsids: String
+    // v5.6: Context Automation, Carrier Auto-Profile, Auto-DPI, Schedule, DNS Privacy/DoH/DoT/FakeDNS, AdBlock Levels, App Lock/Log Privacy, Gaming & Smart Sleep
+    public var wifiAutoOnSsids: String
+    public var carrierAutoProfile: Bool
+    public var autoDpiBypass: Bool
+    public var scheduleEnabled: Bool
+    public var scheduleStartMinute: Int
+    public var scheduleEndMinute: Int
+    public var dnsPrivacyMode: DnsPrivacyMode
+    public var enableFakeDns: Bool
+    public var adBlockLevel: AdBlockLevel
+    public var allowDomains: String
+    public var hideLogSecrets: Bool
+    public var gamingMode: Bool
+    public var smartSleep: Bool
+    // v5.7: Per-App Split Tunneling, Proxy Chain (2-hop), Multi-Node Service Routing, Live Traffic Inspector
+    public var perAppMode: PerAppSplitMode
+    public var perAppPackages: String
+    public var chainEnabled: Bool
+    public var chainEntryProfileId: String
+    public var serviceRoutingEnabled: Bool
+    public var serviceAiProfileId: String
+    public var serviceMediaProfileId: String
+    public var serviceSocialProfileId: String
+    public var enableTrafficInspector: Bool
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -189,7 +468,29 @@ public struct ProxyConfigModel: Codable, Equatable {
         enableUdpNoise: Bool = false,
         udpNoiseLength: String = "16-64",
         smartAutoVpnMode: SmartAutoVpnMode = .off,
-        trustedWifiSsids: String = ""
+        trustedWifiSsids: String = "",
+        wifiAutoOnSsids: String = "",
+        carrierAutoProfile: Bool = false,
+        autoDpiBypass: Bool = false,
+        scheduleEnabled: Bool = false,
+        scheduleStartMinute: Int = 420,
+        scheduleEndMinute: Int = 1380,
+        dnsPrivacyMode: DnsPrivacyMode = .auto,
+        enableFakeDns: Bool = false,
+        adBlockLevel: AdBlockLevel = .basic,
+        allowDomains: String = "",
+        hideLogSecrets: Bool = false,
+        gamingMode: Bool = false,
+        smartSleep: Bool = false,
+        perAppMode: PerAppSplitMode = .all,
+        perAppPackages: String = "",
+        chainEnabled: Bool = false,
+        chainEntryProfileId: String = "",
+        serviceRoutingEnabled: Bool = false,
+        serviceAiProfileId: String = "",
+        serviceMediaProfileId: String = "",
+        serviceSocialProfileId: String = "",
+        enableTrafficInspector: Bool = false
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -228,6 +529,28 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.udpNoiseLength = udpNoiseLength
         self.smartAutoVpnMode = smartAutoVpnMode
         self.trustedWifiSsids = trustedWifiSsids
+        self.wifiAutoOnSsids = wifiAutoOnSsids
+        self.carrierAutoProfile = carrierAutoProfile
+        self.autoDpiBypass = autoDpiBypass
+        self.scheduleEnabled = scheduleEnabled
+        self.scheduleStartMinute = max(0, min(1439, scheduleStartMinute))
+        self.scheduleEndMinute = max(0, min(1439, scheduleEndMinute))
+        self.dnsPrivacyMode = dnsPrivacyMode
+        self.enableFakeDns = enableFakeDns
+        self.adBlockLevel = adBlockLevel
+        self.allowDomains = allowDomains
+        self.hideLogSecrets = hideLogSecrets
+        self.gamingMode = gamingMode
+        self.smartSleep = smartSleep
+        self.perAppMode = perAppMode
+        self.perAppPackages = perAppPackages
+        self.chainEnabled = chainEnabled
+        self.chainEntryProfileId = chainEntryProfileId
+        self.serviceRoutingEnabled = serviceRoutingEnabled
+        self.serviceAiProfileId = serviceAiProfileId
+        self.serviceMediaProfileId = serviceMediaProfileId
+        self.serviceSocialProfileId = serviceSocialProfileId
+        self.enableTrafficInspector = enableTrafficInspector
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -238,9 +561,13 @@ public struct ProxyConfigModel: Codable, Equatable {
         case blockedDomains, autoRefreshSubsOnLaunch
         case nodeSpoofSni, autoFailover, enableLanShare, lanShareSocksPort, lanShareHttpPort
         case enableMux, muxConcurrency, enableUdpNoise, udpNoiseLength, smartAutoVpnMode, trustedWifiSsids
+        case wifiAutoOnSsids, carrierAutoProfile, autoDpiBypass, scheduleEnabled, scheduleStartMinute, scheduleEndMinute
+        case dnsPrivacyMode, enableFakeDns, adBlockLevel, allowDomains, hideLogSecrets, gamingMode, smartSleep
+        case perAppMode, perAppPackages, chainEnabled, chainEntryProfileId
+        case serviceRoutingEnabled, serviceAiProfileId, serviceMediaProfileId, serviceSocialProfileId, enableTrafficInspector
     }
 
-    /// Backward-compatible decoder so v4.1/v5.0/v5.1/v5.2/v5.3/v5.4 saved profiles upgrade seamlessly to v5.5
+    /// Backward-compatible decoder so v4.1-v5.5 saved profiles upgrade seamlessly to v5.6
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
@@ -255,7 +582,8 @@ public struct ProxyConfigModel: Codable, Equatable {
         onDemandKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .onDemandKeepAlive) ?? false
         bypassDomains = try c.decodeIfPresent(String.self, forKey: .bypassDomains) ?? "captive.apple.com, *.local"
         mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? 1500
-        blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? true
+        let decodedBlockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? true
+        blockAds = decodedBlockAds
         routingMode = try c.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .global
         autoSpoofSni = try c.decodeIfPresent(Bool.self, forKey: .autoSpoofSni) ?? false
         let legacySpoof = try c.decodeIfPresent(String.self, forKey: .spoofSni) ?? ""
@@ -281,6 +609,28 @@ public struct ProxyConfigModel: Codable, Equatable {
         udpNoiseLength = try c.decodeIfPresent(String.self, forKey: .udpNoiseLength) ?? "16-64"
         smartAutoVpnMode = try c.decodeIfPresent(SmartAutoVpnMode.self, forKey: .smartAutoVpnMode) ?? .off
         trustedWifiSsids = try c.decodeIfPresent(String.self, forKey: .trustedWifiSsids) ?? ""
+        wifiAutoOnSsids = try c.decodeIfPresent(String.self, forKey: .wifiAutoOnSsids) ?? ""
+        carrierAutoProfile = try c.decodeIfPresent(Bool.self, forKey: .carrierAutoProfile) ?? false
+        autoDpiBypass = try c.decodeIfPresent(Bool.self, forKey: .autoDpiBypass) ?? false
+        scheduleEnabled = try c.decodeIfPresent(Bool.self, forKey: .scheduleEnabled) ?? false
+        scheduleStartMinute = max(0, min(1439, try c.decodeIfPresent(Int.self, forKey: .scheduleStartMinute) ?? 420))
+        scheduleEndMinute = max(0, min(1439, try c.decodeIfPresent(Int.self, forKey: .scheduleEndMinute) ?? 1380))
+        dnsPrivacyMode = try c.decodeIfPresent(DnsPrivacyMode.self, forKey: .dnsPrivacyMode) ?? .auto
+        enableFakeDns = try c.decodeIfPresent(Bool.self, forKey: .enableFakeDns) ?? false
+        adBlockLevel = try c.decodeIfPresent(AdBlockLevel.self, forKey: .adBlockLevel) ?? (decodedBlockAds ? .basic : .off)
+        allowDomains = try c.decodeIfPresent(String.self, forKey: .allowDomains) ?? ""
+        hideLogSecrets = try c.decodeIfPresent(Bool.self, forKey: .hideLogSecrets) ?? false
+        gamingMode = try c.decodeIfPresent(Bool.self, forKey: .gamingMode) ?? false
+        smartSleep = try c.decodeIfPresent(Bool.self, forKey: .smartSleep) ?? false
+        perAppMode = try c.decodeIfPresent(PerAppSplitMode.self, forKey: .perAppMode) ?? .all
+        perAppPackages = try c.decodeIfPresent(String.self, forKey: .perAppPackages) ?? ""
+        chainEnabled = try c.decodeIfPresent(Bool.self, forKey: .chainEnabled) ?? false
+        chainEntryProfileId = try c.decodeIfPresent(String.self, forKey: .chainEntryProfileId) ?? ""
+        serviceRoutingEnabled = try c.decodeIfPresent(Bool.self, forKey: .serviceRoutingEnabled) ?? false
+        serviceAiProfileId = try c.decodeIfPresent(String.self, forKey: .serviceAiProfileId) ?? ""
+        serviceMediaProfileId = try c.decodeIfPresent(String.self, forKey: .serviceMediaProfileId) ?? ""
+        serviceSocialProfileId = try c.decodeIfPresent(String.self, forKey: .serviceSocialProfileId) ?? ""
+        enableTrafficInspector = try c.decodeIfPresent(Bool.self, forKey: .enableTrafficInspector) ?? false
     }
 
     /// Checks if routing/tunnel/DPI/SNI rules differ between two configs (used to prompt 1-tap reconnect)
@@ -289,6 +639,11 @@ public struct ProxyConfigModel: Codable, Equatable {
             enableUdp != other.enableUdp ||
             bypassLan != other.bypassLan ||
             blockAds != other.blockAds ||
+            adBlockLevel != other.adBlockLevel ||
+            allowDomains.trimmingCharacters(in: .whitespacesAndNewlines) != other.allowDomains.trimmingCharacters(in: .whitespacesAndNewlines) ||
+            dnsPrivacyMode != other.dnsPrivacyMode ||
+            enableFakeDns != other.enableFakeDns ||
+            gamingMode != other.gamingMode ||
             autoSpoofSni != other.autoSpoofSni ||
             enableSpoofSni != other.enableSpoofSni ||
             spoofSni.trimmingCharacters(in: .whitespaces) != other.spoofSni.trimmingCharacters(in: .whitespaces) ||
@@ -309,8 +664,22 @@ public struct ProxyConfigModel: Codable, Equatable {
             mtu != other.mtu ||
             bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces) ||
             autoFailover != other.autoFailover ||
+            autoDpiBypass != other.autoDpiBypass ||
             smartAutoVpnMode != other.smartAutoVpnMode ||
-            trustedWifiSsids.trimmingCharacters(in: .whitespaces) != other.trustedWifiSsids.trimmingCharacters(in: .whitespaces)
+            trustedWifiSsids.trimmingCharacters(in: .whitespaces) != other.trustedWifiSsids.trimmingCharacters(in: .whitespaces) ||
+            wifiAutoOnSsids.trimmingCharacters(in: .whitespaces) != other.wifiAutoOnSsids.trimmingCharacters(in: .whitespaces) ||
+            scheduleEnabled != other.scheduleEnabled ||
+            scheduleStartMinute != other.scheduleStartMinute ||
+            scheduleEndMinute != other.scheduleEndMinute ||
+            perAppMode != other.perAppMode ||
+            perAppPackages.trimmingCharacters(in: .whitespaces) != other.perAppPackages.trimmingCharacters(in: .whitespaces) ||
+            chainEnabled != other.chainEnabled ||
+            chainEntryProfileId != other.chainEntryProfileId ||
+            serviceRoutingEnabled != other.serviceRoutingEnabled ||
+            serviceAiProfileId != other.serviceAiProfileId ||
+            serviceMediaProfileId != other.serviceMediaProfileId ||
+            serviceSocialProfileId != other.serviceSocialProfileId ||
+            enableTrafficInspector != other.enableTrafficInspector
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -493,7 +862,7 @@ public struct ProxyanBackupPayload: Codable {
     public let subscriptionGroups: [SubscriptionGroup]
 
     public init(
-        version: String = "5.5",
+        version: String = "5.7",
         exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
         config: ProxyConfigModel,
         profiles: [SavedProxyProfile],
@@ -2125,6 +2494,157 @@ public enum NetworkDiagnostics {
         }
         return (rttMs, mappedEndpoint)
     }
+
+    // MARK: - v5.6 Privacy, MTU Probe, Schedule & Blocklist Parsers
+
+    public static func isCurrentScheduleActive(
+        startMinute: Int,
+        endMinute: Int,
+        date: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Bool {
+        let comps = calendar.dateComponents([.hour, .minute], from: date)
+        let nowMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        let start = max(0, min(1439, startMinute))
+        let end = max(0, min(1439, endMinute))
+        if start == end { return true }
+        if start < end { return nowMin >= start && nowMin < end }
+        // Overnight range (e.g. 23:00 -> 07:00)
+        return nowMin >= start || nowMin < end
+    }
+
+    /// Real path-MTU probe using UDP `IP_DONTFRAG` binary search (1280...1500) to detect MTU ceiling.
+    /// Returns the largest unfragmented payload MTU that did not fail with EMSGSIZE, and recommended TUN MTU (`found - 40` clamped 1280...1460).
+    public static func probePathMtu(
+        targetHost: String = "1.1.1.1",
+        targetPort: Int = 443,
+        timeoutMs: Int = 800
+    ) -> (detectedMtu: Int, recommendedTunMtu: Int)? {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        hints.ai_protocol = IPPROTO_UDP
+        var res: UnsafeMutablePointer<addrinfo>?
+        let portStr = String(targetPort)
+        let gai = targetHost.withCString { hPtr in
+            portStr.withCString { pPtr in
+                getaddrinfo(hPtr, pPtr, &hints, &res)
+            }
+        }
+        guard gai == 0, let ai = res else { return nil }
+        defer { freeaddrinfo(res) }
+
+        let fd = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var one: Int32 = 1
+        // IP_DONTFRAG = 28 on Darwin (iPadOS/iOS/macOS)
+        let setDf = setsockopt(fd, IPPROTO_IP, 28, &one, socklen_t(MemoryLayout<Int32>.size)) == 0
+
+        let payload = [UInt8](repeating: 0x5A, count: 1600)
+        func trySend(size: Int) -> Bool? {
+            let rc = payload.withUnsafeBytes { buf -> Int in
+                guard let base = buf.baseAddress else { return -1 }
+                return sendto(fd, base, size, 0, ai.pointee.ai_addr, ai.pointee.ai_addrlen)
+            }
+            if rc > 0 { return true }
+            if errno == EMSGSIZE || errno == EINVAL {
+                return false
+            }
+            return nil
+        }
+
+        if !setDf {
+            // Fallback: test common VPN/gaming MTU sizes by writability
+            let candidates = [1500, 1460, 1420, 1400, 1350, 1280]
+            for c in candidates {
+                if trySend(size: c - 28) == true {
+                    return (c, max(1280, min(1460, c - 40)))
+                }
+            }
+            return (1400, 1360)
+        }
+
+        // Binary search largest UDP payload (IP+UDP overhead 28) accepted without EMSGSIZE
+        var lo = 1280 - 28
+        var hi = 1500 - 28
+        // First verify 1500 passes; if yes, no fragmentation issue at 1500
+        if trySend(size: 1500 - 28) != false {
+            return (1500, 1460)
+        }
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if trySend(size: mid) == false {
+                hi = mid - 1
+            } else {
+                lo = mid
+            }
+        }
+        let detected = max(1280, lo + 28)
+        let recommended = max(1280, min(1460, detected - 40))
+        return (detected, recommended)
+    }
+
+    /// Parses Hosts (`0.0.0.0 domain`), AdGuard (`||domain^`), and plain domain lines into Xray `domain:` rules.
+    public static func parseHostsBlocklist(_ raw: String, maxDomains: Int = 8000) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for rawLine in raw.components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("!") || line.hasPrefix("//") { continue }
+            if let hashIdx = line.firstIndex(of: "#") {
+                line = String(line[..<hashIdx]).trimmingCharacters(in: .whitespaces)
+            }
+            if line.isEmpty { continue }
+            // Hosts format: 0.0.0.0 ads.example.com / 127.0.0.1 ads.example.com
+            let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            var candidate = line
+            if parts.count >= 2 {
+                let first = String(parts[0])
+                if isRawIPAddress(first.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))) {
+                    candidate = String(parts[1])
+                }
+            }
+            if candidate.hasPrefix("||") {
+                candidate = String(candidate.dropFirst(2))
+                if let caret = candidate.firstIndex(of: "^") { candidate = String(candidate[..<caret]) }
+            }
+            if candidate.hasPrefix("|") { candidate = String(candidate.dropFirst()) }
+            if candidate.hasPrefix("@@") { continue }
+            if let slash = candidate.firstIndex(of: "/") { candidate = String(candidate[..<slash]) }
+            let lower = candidate.lowercased()
+            let cleaned = lower.hasPrefix("*.") ? String(lower.dropFirst(2)) : lower
+            guard cleaned.contains("."), !cleaned.contains(" "), cleaned.count >= 4 else { continue }
+            if isRawIPAddress(cleaned) { continue }
+            let rule = "domain:\(cleaned)"
+            if !seen.contains(rule) {
+                seen.insert(rule)
+                result.append(rule)
+                if result.count >= maxDomains { break }
+            }
+        }
+        return result
+    }
+
+    /// Masks IPs, proxy links, tokens and SNI domains inside logs when user enables privacy log hiding.
+    public static func maskLogSecrets(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        var out = text
+        let patterns: [(String, String)] = [
+            (#"([a-zA-Z][a-zA-Z0-9+.-]*://)([^@\s]+@)?([^\s/]+)"#, "$1***@***"),
+            (#"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b"#, "***.***.***.***"),
+            (#"\b(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}\b"#, "[***:IPv6]"),
+            (#"(?i)(token|password|passwd|uuid|sni|key|secret)=([^&\s,;]+)"#, "$1=***")
+        ]
+        for (pattern, replacement) in patterns {
+            if let rx = try? NSRegularExpression(pattern: pattern, options: []) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rx.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: replacement)
+            }
+        }
+        return out
+    }
 }
 
 public enum SharedStore {
@@ -2139,7 +2659,14 @@ public enum SharedStore {
     private static let keyLifetimeUp = "proxyan_ios_lifetime_up"
     private static let keyLifetimeDown = "proxyan_ios_lifetime_down"
     private static let keyWidgetSnapshot = "proxyan_ios_widget_snapshot_v54"
+    private static let keyCustomBlocklist = "proxyan_ios_custom_blocklist_v56"
+    private static let keyAppLockEnabled = "proxyan_ios_app_lock_enabled_v56"
+    private static let keyAppLockBiometric = "proxyan_ios_app_lock_biometric_v56"
+    private static let keyAppLockPinHash = "proxyan_ios_app_lock_pin_hash_v56"
+    private static let keyYoutubeApiKey = "proxyan_ios_youtube_api_key_v57"
+    private static let keyMusicFavorites = "proxyan_ios_music_favorites_v57"
     private static let logFileName = "proxyan_ios.log"
+    private static let accessLogFileName = "xray_access.log"
 
     private static let sharedDefaults: UserDefaults = {
         UserDefaults(suiteName: appGroupId) ?? .standard
@@ -2347,7 +2874,143 @@ public enum SharedStore {
         }
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
         let tail = lines.suffix(maxLines)
-        return tail.joined(separator: "\n")
+        let result = tail.joined(separator: "\n")
+        return loadConfig().hideLogSecrets ? NetworkDiagnostics.maskLogSecrets(result) : result
+    }
+
+    public static func loadCustomBlocklist() -> String {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return sharedDefaults.string(forKey: keyCustomBlocklist) ?? ""
+    }
+
+    public static func saveCustomBlocklist(_ raw: String) {
+        ioLock.lock()
+        sharedDefaults.set(raw, forKey: keyCustomBlocklist)
+        ioLock.unlock()
+    }
+
+    public static func customBlocklistRuleCount() -> Int {
+        return NetworkDiagnostics.parseHostsBlocklist(loadCustomBlocklist()).count
+    }
+
+    public static var appLockEnabled: Bool {
+        get { ioLock.lock(); defer { ioLock.unlock() }; return sharedDefaults.bool(forKey: keyAppLockEnabled) }
+        set { ioLock.lock(); sharedDefaults.set(newValue, forKey: keyAppLockEnabled); ioLock.unlock() }
+    }
+
+    public static var appLockBiometricEnabled: Bool {
+        get { ioLock.lock(); defer { ioLock.unlock() }; return sharedDefaults.bool(forKey: keyAppLockBiometric) }
+        set { ioLock.lock(); sharedDefaults.set(newValue, forKey: keyAppLockBiometric); ioLock.unlock() }
+    }
+
+    public static var appLockPinHash: String {
+        get { ioLock.lock(); defer { ioLock.unlock() }; return sharedDefaults.string(forKey: keyAppLockPinHash) ?? "" }
+        set { ioLock.lock(); sharedDefaults.set(newValue, forKey: keyAppLockPinHash); ioLock.unlock() }
+    }
+
+    public static var youtubeApiKey: String {
+        get { ioLock.lock(); defer { ioLock.unlock() }; return sharedDefaults.string(forKey: keyYoutubeApiKey) ?? "" }
+        set { ioLock.lock(); sharedDefaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyYoutubeApiKey); ioLock.unlock() }
+    }
+
+    public static func loadMusicFavorites() -> [MusicTrack] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let data = sharedDefaults.data(forKey: keyMusicFavorites),
+              let list = try? JSONDecoder().decode([MusicTrack].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    public static func saveMusicFavorites(_ tracks: [MusicTrack]) {
+        guard let data = try? JSONEncoder().encode(tracks) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyMusicFavorites)
+        ioLock.unlock()
+    }
+
+    public static let defaultAdFreeRadioStations: [MusicTrack] = [
+        MusicTrack(id: "radio_groove", title: "Groove Salad — Chill / Ambient", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/groovesalad-128-mp3", isLiveRadio: true),
+        MusicTrack(id: "radio_lofi", title: "Lush — Lofi & Mellow Vocals", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/lush-128-mp3", isLiveRadio: true),
+        MusicTrack(id: "radio_synth", title: "Vaporwaves — Synthwave / Focus", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/vaporwaves-128-mp3", isLiveRadio: true),
+        MusicTrack(id: "radio_drone", title: "Deep Space One — Học tập & Ngủ", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/deepspaceone-128-mp3", isLiveRadio: true),
+        MusicTrack(id: "radio_jazz", title: "Sonic Universe — Jazz / Nu-Jazz", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/sonicuniverse-128-mp3", isLiveRadio: true),
+        MusicTrack(id: "radio_pop", title: "PopTron — Indie Pop / Electro", channel: "SomaFM • Không quảng cáo 24/7", streamUrl: "https://ice1.somafm.com/poptron-128-mp3", isLiveRadio: true)
+    ]
+
+    public static var trafficAccessLogPath: String? {
+        if let groupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
+            return groupUrl.appendingPathComponent(accessLogFileName).path
+        }
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(accessLogFileName).path
+    }
+
+    public static func clearTrafficRecords() {
+        guard let path = trafficAccessLogPath else { return }
+        try? "".write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    public static func readTrafficRecords(maxItems: Int = 80) -> [TrafficRecord] {
+        guard let path = trafficAccessLogPath,
+              FileManager.default.fileExists(atPath: path),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            return []
+        }
+        // Keep file bounded so memory stays tiny
+        let sliceData: Data
+        if data.count > 96 * 1024 {
+            sliceData = data.suffix(64 * 1024)
+            try? sliceData.write(to: URL(fileURLWithPath: path), options: .atomic)
+        } else {
+            sliceData = data
+        }
+        guard let raw = String(data: sliceData, encoding: .utf8) else { return [] }
+        return parseXrayAccessLog(raw, maxItems: maxItems)
+    }
+
+    public static func parseXrayAccessLog(_ raw: String, maxItems: Int = 80) -> [TrafficRecord] {
+        var records: [TrafficRecord] = []
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
+        for lineSub in lines.reversed() {
+            let line = String(lineSub)
+            guard let accRange = line.range(of: "accepted ") else { continue }
+            // Example: 2026/01/02 12:34:56.123456 from 127.0.0.1:51234 accepted tcp:example.com:443 [socks-in -> proxy]
+            let timePart = line.split(separator: " ").dropFirst().first.map { String($0.prefix(8)) } ?? ""
+            let afterAcc = String(line[accRange.upperBound...])
+            guard let spaceIdx = afterAcc.firstIndex(of: " ") else { continue }
+            let target = String(afterAcc[..<spaceIdx])
+            let targetParts = target.split(separator: ":", maxSplits: 1)
+            let proto: String
+            let hostPort: String
+            if targetParts.count == 2 && (targetParts[0] == "tcp" || targetParts[0] == "udp") {
+                proto = String(targetParts[0]).uppercased()
+                hostPort = String(targetParts[1])
+            } else {
+                proto = "TCP"
+                hostPort = target
+            }
+            var host = hostPort
+            var port = ""
+            if let lastColon = hostPort.lastIndex(of: ":") {
+                host = String(hostPort[..<lastColon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                port = String(hostPort[hostPort.index(after: lastColon)...])
+            }
+            var outbound = "proxy"
+            if let arrow = afterAcc.range(of: "-> ") {
+                let tail = afterAcc[arrow.upperBound...]
+                outbound = String(tail.prefix(while: { $0 != "]" && $0 != " " && $0 != "\r" }))
+            } else if let arrow2 = afterAcc.range(of: ">> ") {
+                let tail = afterAcc[arrow2.upperBound...]
+                outbound = String(tail.prefix(while: { $0 != "]" && $0 != " " && $0 != "\r" }))
+            }
+            if host.isEmpty || host == "127.0.0.1" { continue }
+            records.append(TrafficRecord(time: timePart, host: host, port: port, proto: proto, outboundTag: outbound))
+            if records.count >= maxItems { break }
+        }
+        return records
     }
 
     public static func clearLogs() {

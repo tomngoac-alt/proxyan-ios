@@ -250,23 +250,23 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.5
-          name: "Proxyan Client v5.5 — CIDR VN 1.274 dải + Quét Bug Host/Clean IP + Mux/XUDP + UDP Noise + Smart Auto-VPN + APK arm64 nhẹ"
+          tag_name: v5.7
+          name: "Proxyan Client v5.7 — Per-App Split + Preset 1 chạm + Proxy Chain 2 tầng + Đa node dịch vụ + Traffic Inspector + WARP 1 chạm + Nhạc nền & Hẹn giờ ngủ"
           body: |
-            Bản phát hành hợp nhất **v5.5** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v5.7** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v5.5:**
-            - **Bỏ qua VN v5.5 với 1.274 dải CIDR IP Việt Nam (VNNIC/APNIC)** + hỗ trợ định tuyến IP/CIDR/từ khóa (`keyword:`, `full:`, `regexp:`)
-            - **Quét Bug Host 4G & IP Sạch Cloudflare 1 chạm**: Đo TLS :443 thực tế trên SIM/Wi-Fi hiện tại, áp SNI hoặc gắn riêng từng node / đổi IP node sạch
-            - **Tăng tốc Multiplex (Mux + XUDP Full-Cone NAT) & Gói mồi UDP Noise (chống bóp QUIC/HY2/WG)**
-            - **Smart Auto-VPN theo Wi-Fi/4G** (tự bật trên 4G, tự tắt trên Wi-Fi hoặc Wi-Fi tin cậy tự chọn)
-            - **Kiểm tra rò rỉ DNS & UDP STUN thực tế (RFC 5389)**
-            - **Tự cập nhật APK trong ứng dụng (Android) có thanh %** + tự chọn bản `arm64-v8a` nhẹ theo ABI thiết bị
+            **Điểm mới nổi bật trên v5.7:**
+            - **Chọn ứng dụng đi thẳng / qua VPN (Per-App Split Tunneling trên Android)** + nút bỏ qua nhanh app VN/Ngân hàng & **Preset Quy tắc 1 chạm** (Gaming, Xem phim/TikTok, 4G vượt bóp, Bảo mật tối đa) trên cả iOS & Android
+            - **Bắc cầu 2 tầng (Proxy Chain Entry → Exit)** & **Định tuyến đa node theo dịch vụ** (gán node riêng cho AI/ChatGPT/Claude, Media/YouTube/TikTok/Netflix, Mạng XH/Telegram/Discord)
+            - **Giám sát tên miền trực tiếp (Live Traffic Inspector)**: xem tên miền đi `PROXY`/`DIRECT`/`BLOCK` và bấm 1 chạm đưa vào Allowlist / Đi thẳng / Chặn
+            - **Cloudflare WARP 1 chạm (WireGuard miễn phí)** + **Tối ưu toàn bộ Sub** (ping song song, xóa node chết, tùy chọn tự gắn Clean IP cho node WS/TLS chậm)
+            - **Tab 🎵 Proxyan Music (iOS + Android)**: Tìm & nghe nhạc qua YouTube Data API v3 (nhập API Key cục bộ trên máy) + **Radio/Lofi không quảng cáo 24/7**, hỗ trợ **nghe nhạc nền khi tắt màn hình** và **hẹn giờ ngủ tùy chỉnh theo Phút hoặc Giờ**
+            - Giữ đầy đủ tính năng v5.6: Hẹn giờ VPN, Wi-Fi Auto-On, Carrier Auto-Profile, Auto-DPI Bypass, DNS Privacy/FakeDNS, AdBlock 3 mức, App Lock PIN (+ Face ID/Touch ID), Chẩn đoán toàn diện 1 chạm
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

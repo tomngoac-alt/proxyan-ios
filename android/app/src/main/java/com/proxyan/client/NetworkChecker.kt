@@ -1,10 +1,13 @@
 package com.proxyan.client
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.telephony.TelephonyManager
 import android.util.Base64
 import org.json.JSONObject
 import java.io.InputStream
+import java.math.BigInteger
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -28,6 +31,21 @@ data class PublicIpInfo(val ip: String, val country: String, val isp: String)
 data class SubscriptionFetchOutput(val profiles: List<SavedProxyProfile>, val quota: SubscriptionQuota?, val suggestedName: String)
 data class DnsUdpCheckSummary(val dnsResolverText: String, val isDnsSafe: Boolean, val udpStatusText: String, val isUdpOk: Boolean)
 data class ScanCandidateItem(val target: String, val tag: String, val latencyMs: Int)
+
+data class FullDiagnosticsSummary(
+    val ipv4: String,
+    val ipv6Status: String,
+    val isIpv6Leaking: Boolean,
+    val dnsResolverText: String,
+    val isDnsSafe: Boolean,
+    val udpStatusText: String,
+    val isUdpOk: Boolean,
+    val mtuText: String,
+    val recommendedMtu: Int?,
+    val carrierText: String,
+    val carrierProfile: CarrierProfileInfo?,
+    val latencyMs: Int?
+)
 
 sealed class ServiceStatus {
     data class Ok(val ms: Int) : ServiceStatus()
@@ -122,7 +140,7 @@ object NetworkChecker {
                     val b64 = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     "Proxy-Authorization: Basic $b64\r\n"
                 } else ""
-                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.5\r\n${authHeader}Connection: close\r\n\r\n"
+                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.7\r\n${authHeader}Connection: close\r\n\r\n"
                 out.write(req.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -179,7 +197,7 @@ object NetworkChecker {
                     else -> return null
                 }
 
-                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.5\r\nConnection: close\r\n\r\n"
+                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.7\r\nConnection: close\r\n\r\n"
                 out.write(httpReq.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -211,7 +229,7 @@ object NetworkChecker {
                         requestMethod = "GET"
                         connectTimeout = timeoutMs
                         readTimeout = timeoutMs
-                        setRequestProperty("User-Agent", "Proxyan-Android/5.5")
+                        setRequestProperty("User-Agent", "Proxyan-Android/5.7")
                         setRequestProperty("Accept", "application/json,text/plain,*/*")
                     }
                     if (conn.responseCode in 200..299) {
@@ -400,7 +418,7 @@ object NetworkChecker {
                             requestMethod = "GET"
                             connectTimeout = 4500
                             readTimeout = 4500
-                            setRequestProperty("User-Agent", "Proxyan-Android/5.5")
+                            setRequestProperty("User-Agent", "Proxyan-Android/5.7")
                         }
                         if (conn.responseCode in 200..299) {
                             val body = conn.inputStream.bufferedReader().use { it.readText() }
@@ -472,6 +490,210 @@ object NetworkChecker {
 
             try { latch.await(6, TimeUnit.SECONDS) } catch (_: Throwable) {}
             runOnMain { callback(DnsUdpCheckSummary(dnsText, dnsSafe, udpText, udpOk)) }
+        }
+    }
+
+    // MARK: - v5.6 One-Tap Diagnostics, Carrier Detection & Blocklist Downloader
+
+    fun detectCarrierOperator(context: Context?, rawIsp: String): String {
+        val names = mutableListOf<String>()
+        try {
+            val tm = context?.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            if (tm != null) {
+                val net = tm.networkOperatorName?.trim().orEmpty()
+                if (net.isNotEmpty() && !names.contains(net)) names.add(net)
+                val sim = try { tm.simOperatorName?.trim().orEmpty() } catch (_: Throwable) { "" }
+                if (sim.isNotEmpty() && !names.contains(sim)) names.add(sim)
+            }
+        } catch (_: Throwable) {
+        }
+        val isp = rawIsp.trim()
+        if (isp.isNotEmpty() && !names.contains(isp)) names.add(isp)
+        return names.joinToString(" / ")
+    }
+
+    fun checkIpv6Leak(isVpnConnected: Boolean, callback: (String, Boolean) -> Unit) {
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            var ip6 = ""
+            try {
+                conn = (URL("https://api6.ipify.org").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 2800
+                    readTimeout = 2800
+                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                if (conn.responseCode in 200..299) {
+                    ip6 = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+            val (msg, leaking) = if (ip6.contains(":")) {
+                if (isVpnConnected) "⚠ Rò rỉ IPv6: $ip6" to true else "ℹ IPv6 mạng thường: $ip6" to false
+            } else {
+                "✓ IPv6 an toàn (không rò rỉ)" to false
+            }
+            runOnMain { callback(msg, leaking) }
+        }
+    }
+
+    fun runFullDiagnostics(
+        context: Context?,
+        isVpnConnected: Boolean,
+        routingMode: RoutingMode,
+        callback: (FullDiagnosticsSummary) -> Unit
+    ) {
+        ioPool.execute {
+            val latch = CountDownLatch(5)
+            var ipv4Text = "Không lấy được IPv4"
+            var ipv6Text = "✓ IPv6 an toàn"
+            var ipv6Leak = false
+            var dnsText = "Không xác định DNS"
+            var dnsSafe = false
+            var udpText = "✕ UDP không thông"
+            var udpOk = false
+            var mtuText = "Chưa dò được MTU"
+            var recMtu: Int? = null
+            var carrierText = "Chưa nhận diện được nhà mạng"
+            var carrierProfile: CarrierProfileInfo? = null
+            var latencyMs: Int? = null
+
+            Thread {
+                try {
+                    val l = CountDownLatch(1)
+                    var infoRes: PublicIpInfo? = null
+                    fetchPublicIp { res ->
+                        infoRes = res.getOrNull()
+                        l.countDown()
+                    }
+                    try { l.await(6, TimeUnit.SECONDS) } catch (_: Throwable) {}
+                    val info = infoRes
+                    if (info != null) {
+                        ipv4Text = "${info.ip} • ${info.country}"
+                        val op = detectCarrierOperator(context, info.isp)
+                        if (op.isNotEmpty()) {
+                            carrierText = op
+                            carrierProfile = CarrierProfileDetector.detect(op)
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally { latch.countDown() }
+            }.start()
+
+            Thread {
+                try {
+                    val l = CountDownLatch(1)
+                    checkIpv6Leak(isVpnConnected) { msg, leaking ->
+                        ipv6Text = msg
+                        ipv6Leak = leaking
+                        l.countDown()
+                    }
+                    try { l.await(4, TimeUnit.SECONDS) } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                } finally { latch.countDown() }
+            }.start()
+
+            Thread {
+                try {
+                    val l = CountDownLatch(1)
+                    checkDnsLeakAndUdp(isVpnConnected, routingMode) { summary ->
+                        dnsText = summary.dnsResolverText
+                        dnsSafe = summary.isDnsSafe
+                        udpText = summary.udpStatusText
+                        udpOk = summary.isUdpOk
+                        l.countDown()
+                    }
+                    try { l.await(7, TimeUnit.SECONDS) } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                } finally { latch.countDown() }
+            }.start()
+
+            Thread {
+                try {
+                    val mtuRes = NetworkDiagnostics.probePathMtu()
+                    if (mtuRes != null) {
+                        recMtu = mtuRes.recommendedTunMtu
+                        mtuText = "MTU đường truyền ~${mtuRes.detectedMtu} → khuyến nghị TUN ${mtuRes.recommendedTunMtu}"
+                    }
+                } catch (_: Throwable) {
+                } finally { latch.countDown() }
+            }.start()
+
+            Thread {
+                try {
+                    val l = CountDownLatch(1)
+                    measureTcpPing("1.1.1.1", 443, timeoutMs = 2500) { ms ->
+                        latencyMs = ms
+                        l.countDown()
+                    }
+                    try { l.await(3, TimeUnit.SECONDS) } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                } finally { latch.countDown() }
+            }.start()
+
+            try { latch.await(10, TimeUnit.SECONDS) } catch (_: Throwable) {}
+            val summary = FullDiagnosticsSummary(
+                ipv4 = ipv4Text,
+                ipv6Status = ipv6Text,
+                isIpv6Leaking = ipv6Leak,
+                dnsResolverText = dnsText,
+                isDnsSafe = dnsSafe,
+                udpStatusText = udpText,
+                isUdpOk = udpOk,
+                mtuText = mtuText,
+                recommendedMtu = recMtu,
+                carrierText = carrierText,
+                carrierProfile = carrierProfile,
+                latencyMs = latencyMs
+            )
+            runOnMain { callback(summary) }
+        }
+    }
+
+    fun fetchBlocklistFromURL(urlString: String, callback: (Result<Pair<List<String>, String>>) -> Unit) {
+        val trimmed = urlString.trim()
+        val lower = trimmed.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            runOnMain { callback(Result.failure(IllegalArgumentException("URL danh sách chặn không hợp lệ"))) }
+            return
+        }
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(trimmed).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 12_000
+                    readTimeout = 12_000
+                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                }
+                if (conn.responseCode !in 200..299) {
+                    runOnMain { callback(Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))) }
+                    return@execute
+                }
+                val bytes = conn.inputStream.use { inp ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 1_500_000) throw IllegalStateException("File danh sách chặn quá lớn (> 1.5 MB)")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                val raw = String(bytes, Charsets.UTF_8)
+                val rules = NetworkDiagnostics.parseHostsBlocklist(raw)
+                runOnMain { callback(Result.success(rules to raw)) }
+            } catch (t: Throwable) {
+                runOnMain { callback(Result.failure(t)) }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
         }
     }
 
@@ -589,7 +811,7 @@ object NetworkChecker {
             try { ProxyVpnService.protectSocket(s) } catch (_: Throwable) {}
             s.soTimeout = 1300
             s.connect(InetSocketAddress(ip, 80), 1200)
-            val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan-Android/5.5\r\nConnection: close\r\n\r\n"
+            val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan-Android/5.7\r\nConnection: close\r\n\r\n"
             s.getOutputStream().write(req.toByteArray(Charsets.UTF_8))
             s.getOutputStream().flush()
             val buf = ByteArray(512)
@@ -736,13 +958,13 @@ object NetworkChecker {
             }
 
             try {
-                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.5")
+                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.7")
                 var text = first.first
                 var quota = first.second
                 val finalName = first.third
                 var results = if (text != null) parseSubscriptionText(text, subscriptionId, finalName) else emptyList()
                 if (results.isEmpty()) {
-                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.5")
+                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.7")
                     val secondText = second.first
                     if (secondText != null) {
                         text = secondText
@@ -761,6 +983,202 @@ object NetworkChecker {
                 }
             } catch (t: Throwable) {
                 runOnMain { callback(Result.failure(t)) }
+            }
+        }
+    }
+    // MARK: - v5.7 Cloudflare WARP 1-Tap Generator (Pure-Kotlin X25519) & YouTube Music Data API v3
+
+    private fun x25519PublicKey(privKey: ByteArray): ByteArray {
+        val p = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
+        val a24 = BigInteger.valueOf(121665)
+        val k = privKey.copyOf(32)
+        k[0] = (k[0].toInt() and 248).toByte()
+        k[31] = ((k[31].toInt() and 127) or 64).toByte()
+
+        var x1 = BigInteger.valueOf(9)
+        var x2 = BigInteger.ONE
+        var z2 = BigInteger.ZERO
+        var x3 = x1
+        var z3 = BigInteger.ONE
+        var swap = 0
+
+        for (t in 254 downTo 0) {
+            val kt = ((k[t / 8].toInt() ushr (t % 8)) and 1)
+            swap = swap xor kt
+            if (swap != 0) {
+                val tx = x2; x2 = x3; x3 = tx
+                val tz = z2; z2 = z3; z3 = tz
+            }
+            swap = kt
+
+            val a = x2.add(z2).mod(p)
+            val aa = a.multiply(a).mod(p)
+            val b = x2.subtract(z2).mod(p)
+            val bb = b.multiply(b).mod(p)
+            val e = aa.subtract(bb).mod(p)
+            val c = x3.add(z3).mod(p)
+            val d = x3.subtract(z3).mod(p)
+            val da = d.multiply(a).mod(p)
+            val cb = c.multiply(b).mod(p)
+            x3 = da.add(cb).mod(p).let { it.multiply(it).mod(p) }
+            z3 = x1.multiply(da.subtract(cb).mod(p).let { it.multiply(it).mod(p) }).mod(p)
+            x2 = aa.multiply(bb).mod(p)
+            z2 = e.multiply(aa.add(a24.multiply(e).mod(p)).mod(p)).mod(p)
+        }
+        if (swap != 0) {
+            val tx = x2; x2 = x3; x3 = tx
+            val tz = z2; z2 = z3; z3 = tz
+        }
+        val res = x2.multiply(z2.modPow(p.subtract(BigInteger.valueOf(2)), p)).mod(p)
+        val out = ByteArray(32)
+        val be = res.toByteArray()
+        for (i in 0 until 32) {
+            val srcIdx = be.size - 1 - i
+            out[i] = if (srcIdx >= 0) be[srcIdx] else 0
+        }
+        return out
+    }
+
+    fun generateCloudflareWarpProfile(callback: (Result<SavedProxyProfile>) -> Unit) {
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val priv = ByteArray(32)
+                SecureRandom().nextBytes(priv)
+                priv[0] = (priv[0].toInt() and 248).toByte()
+                priv[31] = ((priv[31].toInt() and 127) or 64).toByte()
+                val pub = x25519PublicKey(priv)
+                val privB64 = Base64.encodeToString(priv, Base64.NO_WRAP)
+                val pubB64 = Base64.encodeToString(pub, Base64.NO_WRAP)
+
+                val df = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val body = JSONObject().apply {
+                    put("key", pubB64)
+                    put("install_id", "")
+                    put("fcm_token", "")
+                    put("tos", df.format(java.util.Date()))
+                    put("model", "PC")
+                    put("type", "Android")
+                    put("locale", "en_US")
+                }.toString()
+
+                conn = (URL("https://api.cloudflareclient.com/v0a2158/reg").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 12_000
+                    readTimeout = 12_000
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("User-Agent", "okhttp/3.12.1")
+                }
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    runOnMain { callback(Result.failure(IllegalStateException("Cloudflare WARP từ chối đăng ký (HTTP $code). Hãy thử lại sau."))) }
+                    return@execute
+                }
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                val cfCfg = JSONObject(resp).optJSONObject("config")
+                    ?: throw IllegalStateException("Phản hồi WARP không có config")
+                val v4 = cfCfg.optJSONObject("interface")?.optJSONObject("addresses")?.optString("v4", "172.16.0.2")?.ifEmpty { "172.16.0.2" } ?: "172.16.0.2"
+                val peer0 = cfCfg.optJSONArray("peers")?.optJSONObject(0)
+                val peerPub = peer0?.optString("public_key", "")?.ifEmpty { "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=" } ?: "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+                val endpointRaw = peer0?.optJSONObject("endpoint")?.optString("host", "engage.cloudflareclient.com:2408") ?: "engage.cloudflareclient.com:2408"
+                val hostParts = endpointRaw.split(":")
+                val host = hostParts.getOrNull(0)?.ifEmpty { "engage.cloudflareclient.com" } ?: "engage.cloudflareclient.com"
+                val port = hostParts.getOrNull(1)?.toIntOrNull() ?: 2408
+
+                var reservedParam = ""
+                val clientId = cfCfg.optString("client_id", "")
+                if (clientId.isNotEmpty()) {
+                    val cidBytes = NetworkDiagnostics.decodeBase64Flexible(clientId)
+                    if (cidBytes != null && cidBytes.size >= 3) {
+                        reservedParam = "&reserved=${cidBytes[0].toInt() and 0xFF},${cidBytes[1].toInt() and 0xFF},${cidBytes[2].toInt() and 0xFF}"
+                    }
+                }
+                val encPriv = java.net.URLEncoder.encode(privB64, "UTF-8")
+                val encPub = java.net.URLEncoder.encode(peerPub, "UTF-8")
+                val wgUri = "wireguard://$encPriv@$host:$port?publickey=$encPub&address=$v4/32&mtu=1280$reservedParam#Cloudflare%20WARP"
+                val prof = SavedProxyProfile(
+                    name = "☁️ Cloudflare WARP (Free)",
+                    config = ProxyConfigModel(
+                        protocolType = ProxyProtocol.WIREGUARD,
+                        rawUri = wgUri,
+                        host = host,
+                        port = port
+                    )
+                )
+                runOnMain { callback(Result.success(prof)) }
+            } catch (t: Throwable) {
+                runOnMain { callback(Result.failure(t)) }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun fetchYoutubeMusic(apiKey: String, query: String?, callback: (Result<List<MusicTrack>>) -> Unit) {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            runOnMain { callback(Result.failure(IllegalArgumentException("Chưa nhập YouTube Data API v3 Key."))) }
+            return
+        }
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val qTrim = (query ?: "").trim()
+                val encKey = java.net.URLEncoder.encode(key, "UTF-8")
+                val urlStr = if (qTrim.isEmpty()) {
+                    "https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&videoCategoryId=10&regionCode=VN&maxResults=20&key=$encKey"
+                } else {
+                    val encQ = java.net.URLEncoder.encode(qTrim, "UTF-8")
+                    "https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&maxResults=20&q=$encQ&key=$encKey"
+                }
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                val json = JSONObject(body)
+                if (json.has("error")) {
+                    val msg = json.optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
+                    runOnMain { callback(Result.failure(IllegalStateException("YouTube API: $msg"))) }
+                    return@execute
+                }
+                val arr = json.optJSONArray("items")
+                val tracks = mutableListOf<MusicTrack>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val idVal = item.opt("id")
+                        val vid = when (idVal) {
+                            is String -> idVal
+                            is JSONObject -> idVal.optString("videoId", "")
+                            else -> ""
+                        }
+                        if (vid.isEmpty()) continue
+                        val snip = item.optJSONObject("snippet") ?: continue
+                        val title = snip.optString("title", "Bài hát")
+                            .replace("&amp;", "&")
+                            .replace("&quot;", "\"")
+                            .replace("&#39;", "'")
+                        val channel = snip.optString("channelTitle", "YouTube Music")
+                        val thumbs = snip.optJSONObject("thumbnails")
+                        val thumb = thumbs?.optJSONObject("medium")?.optString("url", "")?.ifEmpty {
+                            thumbs.optJSONObject("default")?.optString("url", "") ?: ""
+                        } ?: ""
+                        tracks.add(MusicTrack(id = vid, videoId = vid, title = title, channel = channel, thumbnailUrl = thumb))
+                    }
+                }
+                runOnMain { callback(Result.success(tracks)) }
+            } catch (t: Throwable) {
+                runOnMain { callback(Result.failure(t)) }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
             }
         }
     }
@@ -805,7 +1223,7 @@ class DownloadSpeedTester {
                 requestMethod = "GET"
                 connectTimeout = 6000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "Proxyan-Android/5.5")
+                setRequestProperty("User-Agent", "Proxyan-Android/5.7")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             activeConn = conn

@@ -1,0 +1,744 @@
+import AVFoundation
+import Foundation
+import MediaPlayer
+import SwiftUI
+import UIKit
+import WebKit
+
+final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageHandler {
+    @Published var apiKey: String = SharedStore.youtubeApiKey
+    @Published var searchQuery: String = ""
+    @Published var selectedCategory: String = "radio"
+    @Published var tracks: [MusicTrack] = SharedStore.defaultAdFreeRadioStations
+    @Published var favorites: [MusicTrack] = SharedStore.loadMusicFavorites()
+    @Published var queue: [MusicTrack] = SharedStore.defaultAdFreeRadioStations
+    @Published var currentTrack: MusicTrack? = nil
+    @Published var isPlaying: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var errorMessage: String = ""
+    @Published var repeatOne: Bool = false
+
+    // Custom sleep timer (supports both minutes and hours)
+    @Published var sleepRemainingSeconds: Int = 0
+    @Published var customSleepAmount: String = "30"
+    @Published var customSleepUnitHours: Bool = false
+    private var sleepTimer: Timer?
+
+    private var avPlayer: AVPlayer?
+    fileprivate weak var webView: WKWebView?
+    private var remoteSetupDone = false
+
+    override init() {
+        super.init()
+        configureAudioSession()
+        setupRemoteCommands()
+    }
+
+    deinit {
+        sleepTimer?.invalidate()
+        avPlayer?.pause()
+    }
+
+    func configureAudioSession() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            // Non-fatal in simulator
+        }
+    }
+
+    private func setupRemoteCommands() {
+        guard !remoteSetupDone else { return }
+        remoteSetupDone = true
+        let cc = MPRemoteCommandCenter.shared()
+        cc.playCommand.isEnabled = true
+        cc.playCommand.addTarget { [weak self] _ in
+            self?.resumePlayback()
+            return .success
+        }
+        cc.pauseCommand.isEnabled = true
+        cc.pauseCommand.addTarget { [weak self] _ in
+            self?.pausePlayback()
+            return .success
+        }
+        cc.togglePlayPauseCommand.isEnabled = true
+        cc.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.togglePlayPause()
+            return .success
+        }
+        cc.nextTrackCommand.isEnabled = true
+        cc.nextTrackCommand.addTarget { [weak self] _ in
+            self?.playNext()
+            return .success
+        }
+        cc.previousTrackCommand.isEnabled = true
+        cc.previousTrackCommand.addTarget { [weak self] _ in
+            self?.playPrevious()
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let track = currentTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.channel,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyIsLiveStream: track.isLiveRadio
+        ]
+        if sleepRemainingSeconds > 0 {
+            info[MPMediaItemPropertyAlbumTitle] = "Hẹn giờ ngủ: \(formatCountdown(sleepRemainingSeconds))"
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    func saveApiKey(_ key: String) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        apiKey = trimmed
+        SharedStore.youtubeApiKey = trimmed
+        errorMessage = ""
+    }
+
+    func selectCategory(_ cat: String) {
+        selectedCategory = cat
+        errorMessage = ""
+        switch cat {
+        case "radio":
+            tracks = SharedStore.defaultAdFreeRadioStations
+            queue = tracks
+        case "favorites":
+            favorites = SharedStore.loadMusicFavorites()
+            tracks = favorites
+            queue = favorites
+        case "trending":
+            loadYoutube(query: nil)
+        case "vpop":
+            loadYoutube(query: "Nhạc trẻ V-Pop hot nhất audio")
+        case "lofi":
+            loadYoutube(query: "Lofi chill nhạc không lời thư giãn")
+        case "usuk":
+            loadYoutube(query: "US UK hits music audio")
+        case "remix":
+            loadYoutube(query: "Nhạc remix TikTok Việt Nam hay nhất")
+        default:
+            loadYoutube(query: searchQuery)
+        }
+    }
+
+    func searchYoutube() {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        selectedCategory = q.isEmpty ? "trending" : "search"
+        loadYoutube(query: q.isEmpty ? nil : q)
+    }
+
+    private func loadYoutube(query: String?) {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            errorMessage = "Hãy nhập YouTube Data API v3 Key ở ô phía trên để tìm nhạc YouTube (hoặc nghe mục Radio Không QC 24/7 miễn phí)."
+            tracks = []
+            return
+        }
+        isLoading = true
+        errorMessage = ""
+        NetworkChecker.fetchYoutubeMusic(apiKey: key, query: query) { [weak self] result in
+            guard let self = self else { return }
+            self.isLoading = false
+            switch result {
+            case .success(let list):
+                self.tracks = list
+                self.queue = list
+                if list.isEmpty {
+                    self.errorMessage = "Không tìm thấy bài hát phù hợp."
+                }
+            case .failure(let err):
+                self.errorMessage = err.localizedDescription
+            }
+        }
+    }
+
+    func playTrack(_ track: MusicTrack, inList: [MusicTrack]? = nil) {
+        configureAudioSession()
+        if let list = inList, !list.isEmpty {
+            queue = list
+        } else if !queue.contains(where: { $0.id == track.id }) {
+            queue.append(track)
+        }
+        currentTrack = track
+        isPlaying = true
+        errorMessage = ""
+
+        if track.isLiveRadio {
+            stopWebPlayer()
+            avPlayer?.pause()
+            if let url = URL(string: track.streamUrl) {
+                let item = AVPlayerItem(url: url)
+                avPlayer = AVPlayer(playerItem: item)
+                avPlayer?.play()
+            }
+        } else {
+            avPlayer?.pause()
+            avPlayer = nil
+            loadYoutubeInWebView(videoId: track.videoId)
+        }
+        updateNowPlayingInfo()
+    }
+
+    func togglePlayPause() {
+        if isPlaying { pausePlayback() } else { resumePlayback() }
+    }
+
+    func pausePlayback() {
+        isPlaying = false
+        if currentTrack?.isLiveRadio == true {
+            avPlayer?.pause()
+        } else {
+            webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", completionHandler: nil)
+        }
+        updateNowPlayingInfo()
+    }
+
+    func resumePlayback() {
+        guard let cur = currentTrack else {
+            if let first = queue.first ?? tracks.first { playTrack(first) }
+            return
+        }
+        configureAudioSession()
+        isPlaying = true
+        if cur.isLiveRadio {
+            avPlayer?.play()
+        } else {
+            webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
+        }
+        updateNowPlayingInfo()
+    }
+
+    func stopAll() {
+        isPlaying = false
+        avPlayer?.pause()
+        avPlayer = nil
+        stopWebPlayer()
+        cancelSleepTimer()
+        updateNowPlayingInfo()
+    }
+
+    func playNext() {
+        guard !queue.isEmpty else { return }
+        if repeatOne, let cur = currentTrack {
+            playTrack(cur)
+            return
+        }
+        guard let cur = currentTrack, let idx = queue.firstIndex(where: { $0.id == cur.id }) else {
+            playTrack(queue[0])
+            return
+        }
+        let nextIdx = (idx + 1) % queue.count
+        playTrack(queue[nextIdx])
+    }
+
+    func playPrevious() {
+        guard !queue.isEmpty else { return }
+        guard let cur = currentTrack, let idx = queue.firstIndex(where: { $0.id == cur.id }) else {
+            playTrack(queue[0])
+            return
+        }
+        let prevIdx = (idx - 1 + queue.count) % queue.count
+        playTrack(queue[prevIdx])
+    }
+
+    func isFavorite(_ track: MusicTrack) -> Bool {
+        favorites.contains(where: { $0.id == track.id })
+    }
+
+    func toggleFavorite(_ track: MusicTrack) {
+        if let idx = favorites.firstIndex(where: { $0.id == track.id }) {
+            favorites.remove(at: idx)
+        } else {
+            favorites.insert(track, at: 0)
+        }
+        SharedStore.saveMusicFavorites(favorites)
+        if selectedCategory == "favorites" {
+            tracks = favorites
+            queue = favorites
+        }
+    }
+
+    // MARK: - Custom Sleep Timer (Minutes or Hours)
+
+    func startSleepTimer(minutes: Int) {
+        let secs = max(60, min(minutes * 60, 24 * 3600))
+        sleepTimer?.invalidate()
+        sleepRemainingSeconds = secs
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if self.sleepRemainingSeconds <= 1 {
+                self.sleepRemainingSeconds = 0
+                self.sleepTimer?.invalidate()
+                self.sleepTimer = nil
+                self.stopAll()
+            } else {
+                self.sleepRemainingSeconds -= 1
+            }
+        }
+        updateNowPlayingInfo()
+    }
+
+    func startCustomSleepTimer() {
+        let raw = customSleepAmount.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let value = Double(raw), value > 0 else {
+            errorMessage = "Nhập số phút hoặc giờ hợp lệ (> 0)."
+            return
+        }
+        let mins = customSleepUnitHours ? Int((value * 60.0).rounded()) : Int(value.rounded())
+        startSleepTimer(minutes: max(1, mins))
+        errorMessage = ""
+    }
+
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepRemainingSeconds = 0
+        updateNowPlayingInfo()
+    }
+
+    func formatCountdown(_ seconds: Int) -> String {
+        let h = seconds / 3600
+        let m = (seconds % 3600) / 60
+        let s = seconds % 60
+        if h > 0 { return String(format: "%02d:%02d:%02d", h, m, s) }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    // MARK: - Official YouTube IFrame Embed WebView Bridge
+
+    private func stopWebPlayer() {
+        webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.stopVideo){window.ytPlayer.stopVideo();}", completionHandler: nil)
+        webView?.loadHTMLString("<html><body style='background:#0B1324'></body></html>", baseURL: nil)
+    }
+
+    private func loadYoutubeInWebView(videoId: String) {
+        let safeId = videoId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        guard !safeId.isEmpty else { return }
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+        <style>
+        html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#0B1324;overflow:hidden;}
+        </style>
+        </head>
+        <body>
+        <div id="player"></div>
+        <script src="https://www.youtube.com/iframe_api"></script>
+        <script>
+        var ytPlayer;
+        function onYouTubeIframeAPIReady() {
+          ytPlayer = new YT.Player('player', {
+            host: 'https://www.youtube-nocookie.com',
+            videoId: '\(safeId)',
+            playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, enablejsapi: 1 },
+            events: {
+              onReady: function(e) { try { e.target.playVideo(); } catch(err){} },
+              onStateChange: function(e) {
+                try {
+                  if (e.data === 0) window.webkit.messageHandlers.musicBridge.postMessage('ended');
+                  else if (e.data === 1) window.webkit.messageHandlers.musicBridge.postMessage('playing');
+                  else if (e.data === 2) window.webkit.messageHandlers.musicBridge.postMessage('paused');
+                } catch(err){}
+              }
+            }
+          });
+        }
+        document.addEventListener('visibilitychange', function() {
+          if (document.hidden && ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 2) {
+            setTimeout(function(){ try { ytPlayer.playVideo(); } catch(e){} }, 250);
+          }
+        });
+        </script>
+        </body>
+        </html>
+        """
+        webView?.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let str = message.body as? String else { return }
+        DispatchQueue.main.async {
+            if str == "ended" {
+                self.playNext()
+            } else if str == "playing" {
+                self.isPlaying = true
+                self.updateNowPlayingInfo()
+            } else if str == "paused" {
+                self.isPlaying = false
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+}
+
+private struct MusicWebPlayerView: UIViewRepresentable {
+    @ObservedObject var controller: ProxyanMusicController
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.allowsPictureInPictureMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let ucc = WKUserContentController()
+        ucc.add(controller, name: "musicBridge")
+        cfg.userContentController = ucc
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1)
+        wv.scrollView.isScrollEnabled = false
+        controller.webView = wv
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        controller.webView = uiView
+    }
+}
+
+struct MusicTabView: View {
+    @ObservedObject var music: ProxyanMusicController
+    @State private var showApiKeyBox: Bool = false
+    @State private var draftApiKey: String = ""
+
+    private let categories: [(id: String, label: String)] = [
+        ("radio", "📻 Radio Không QC"),
+        ("trending", "🔥 Thịnh hành VN"),
+        ("vpop", "🇻🇳 V-Pop"),
+        ("lofi", "🎧 Lofi Chill"),
+        ("usuk", "🌍 US-UK"),
+        ("remix", "⚡ Remix"),
+        ("favorites", "❤️ Yêu thích")
+    ]
+
+    var body: some View {
+        ZStack {
+            AppTheme.bgDark.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("🎵 Proxyan Music")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                        Spacer()
+                        Button(action: {
+                            draftApiKey = music.apiKey
+                            showApiKeyBox.toggle()
+                        }) {
+                            Text(music.apiKey.isEmpty ? "🔑 Nhập API Key" : "🔑 API Key ✓")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(music.apiKey.isEmpty ? AppTheme.amber : AppTheme.emerald)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(8)
+                        }
+                    }
+
+                    if showApiKeyBox {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("YOUTUBE DATA API V3 KEY (LƯU CỤC BỘ TRÊN MÁY)")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                            Text("Khóa chỉ lưu trên iPhone của bạn để tìm bài hát YouTube. Khuyên giới hạn khóa chỉ dùng cho YouTube Data API v3 trên Google Cloud.")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(AppTheme.textSub)
+                            HStack(spacing: 8) {
+                                SecureField("AIzaSy...", text: $draftApiKey)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(9)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                Button("Lưu") {
+                                    music.saveApiKey(draftApiKey)
+                                    showApiKeyBox = false
+                                }
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .frame(height: 36)
+                                .background(AppTheme.emerald)
+                                .cornerRadius(8)
+                            }
+                        }
+                        .padding(12)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderDark, lineWidth: 1))
+                        .cornerRadius(12)
+                    }
+
+                    // Search Bar
+                    HStack(spacing: 8) {
+                        TextField("Tìm bài hát, ca sĩ trên YouTube Music...", text: $music.searchQuery, onCommit: {
+                            music.searchYoutube()
+                        })
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .padding(10)
+                        .background(AppTheme.pillDark)
+                        .cornerRadius(10)
+                        .foregroundColor(.white)
+
+                        Button(action: { music.searchYoutube() }) {
+                            Text(music.isLoading ? "⏳" : "🔍")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 40)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(10)
+                        }
+                        .disabled(music.isLoading)
+                    }
+
+                    // Category Chips
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(categories, id: \.id) { cat in
+                                let active = music.selectedCategory == cat.id
+                                Button(action: { music.selectCategory(cat.id) }) {
+                                    Text(cat.label)
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .background(active ? AppTheme.emerald : AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Player Card (Official YouTube IFrame Embed + Native Ad-Free Radio)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(music.currentTrack?.isLiveRadio == true ? "📻 ĐANG PHÁT RADIO KHÔNG QUẢNG CÁO (CHẠY NỀN)" : "▶ TRÌNH PHÁT NHẠC NỀN (TẮT MÀN HÌNH VẪN NGHE)")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                            Spacer()
+                            if music.sleepRemainingSeconds > 0 {
+                                Text("🌙 \(music.formatCountdown(music.sleepRemainingSeconds))")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundColor(AppTheme.amber)
+                            }
+                        }
+
+                        // Keep WebView alive (height 180 when playing YouTube video, 1px when playing native radio)
+                        MusicWebPlayerView(controller: music)
+                            .frame(height: (music.currentTrack != nil && music.currentTrack?.isLiveRadio == false) ? 185 : 1)
+                            .cornerRadius(10)
+                            .clipped()
+
+                        if let cur = music.currentTrack {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(cur.title)
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(2)
+                                    Text(cur.channel)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(AppTheme.textSub)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Button(action: { music.toggleFavorite(cur) }) {
+                                    Image(systemName: music.isFavorite(cur) ? "heart.fill" : "heart")
+                                        .font(.system(size: 18))
+                                        .foregroundColor(music.isFavorite(cur) ? .red : AppTheme.textSub)
+                                }
+                            }
+
+                            HStack(spacing: 10) {
+                                Button(action: { music.playPrevious() }) {
+                                    Text("⏮")
+                                        .font(.system(size: 16))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 38)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
+                                Button(action: { music.togglePlayPause() }) {
+                                    Text(music.isPlaying ? "⏸ Tạm dừng" : "▶ Tiếp tục")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 38)
+                                        .background(music.isPlaying ? AppTheme.amber : AppTheme.emerald)
+                                        .cornerRadius(9)
+                                }
+                                Button(action: { music.playNext() }) {
+                                    Text("⏭")
+                                        .font(.system(size: 16))
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 38)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
+                                Button(action: { music.repeatOne.toggle() }) {
+                                    Text(music.repeatOne ? "🔂" : "🔁")
+                                        .font(.system(size: 16))
+                                        .frame(width: 44, height: 38)
+                                        .background(music.repeatOne ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
+                            }
+                        } else {
+                            Text("Chọn 1 đài Radio Không QC 24/7 bên dưới hoặc tìm bài hát YouTube để bắt đầu phát nhạc nền.")
+                                .font(.system(size: 12))
+                                .foregroundColor(AppTheme.textSub)
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        // Custom Sleep Timer (Minutes or Hours)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("🌙 HẸN GIỜ NGỦ (TỰ TẮT NHẠC)")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundColor(AppTheme.emerald)
+                                Spacer()
+                                if music.sleepRemainingSeconds > 0 {
+                                    Button("Hủy hẹn giờ") {
+                                        music.cancelSleepTimer()
+                                    }
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.red)
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                sleepPresetBtn("15 phút", mins: 15)
+                                sleepPresetBtn("30 phút", mins: 30)
+                                sleepPresetBtn("1 giờ", mins: 60)
+                                sleepPresetBtn("2 giờ", mins: 120)
+                            }
+
+                            HStack(spacing: 8) {
+                                TextField("Tùy chỉnh", text: $music.customSleepAmount)
+                                    .keyboardType(.decimalPad)
+                                    .padding(8)
+                                    .frame(width: 82)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+
+                                Button(action: { music.customSleepUnitHours = false }) {
+                                    Text("Phút")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 34)
+                                        .background(!music.customSleepUnitHours ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                        .cornerRadius(7)
+                                }
+                                Button(action: { music.customSleepUnitHours = true }) {
+                                    Text("Giờ")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 34)
+                                        .background(music.customSleepUnitHours ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                        .cornerRadius(7)
+                                }
+                                Button(action: { music.startCustomSleepTimer() }) {
+                                    Text("Đặt giờ")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 34)
+                                        .background(AppTheme.emerald)
+                                        .cornerRadius(7)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    if !music.errorMessage.isEmpty {
+                        Text(music.errorMessage)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(AppTheme.amber)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.cardDark)
+                            .cornerRadius(10)
+                    }
+
+                    // Track List
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(music.selectedCategory == "radio" ? "ĐÀI RADIO / LOFI KHÔNG QUẢNG CÁO 24/7" : "DANH SÁCH BÀI HÁT (\(music.tracks.count))")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        ForEach(music.tracks) { track in
+                            let isCur = music.currentTrack?.id == track.id
+                            HStack(spacing: 10) {
+                                Button(action: { music.playTrack(track, inList: music.tracks) }) {
+                                    HStack(spacing: 10) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .fill(isCur ? AppTheme.emerald : AppTheme.pillDark)
+                                                .frame(width: 42, height: 42)
+                                            Image(systemName: track.isLiveRadio ? "radio.fill" : (isCur ? "waveform" : "music.note"))
+                                                .foregroundColor(.white)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(track.title)
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundColor(isCur ? AppTheme.emerald : .white)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                            Text(track.channel)
+                                                .font(.system(size: 11))
+                                                .foregroundColor(AppTheme.textSub)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                Button(action: { music.toggleFavorite(track) }) {
+                                    Image(systemName: music.isFavorite(track) ? "heart.fill" : "heart")
+                                        .font(.system(size: 15))
+                                        .foregroundColor(music.isFavorite(track) ? .red : AppTheme.textSub)
+                                        .padding(6)
+                                }
+                            }
+                            .padding(10)
+                            .background(AppTheme.cardDark)
+                            .overlay(RoundedRectangle(cornerRadius: 11).stroke(isCur ? AppTheme.emerald : AppTheme.borderDark, lineWidth: isCur ? 1.4 : 1))
+                            .cornerRadius(11)
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    private func sleepPresetBtn(_ label: String, mins: Int) -> some View {
+        Button(action: { music.startSleepTimer(minutes: mins) }) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .background(AppTheme.pillDark)
+                .cornerRadius(7)
+        }
+    }
+}

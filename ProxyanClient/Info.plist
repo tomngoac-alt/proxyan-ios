@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>5.5</string>
+    <string>5.7</string>
     <key>CFBundleVersion</key>
-    <string>13</string>
+    <string>15</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -42,6 +42,8 @@
     </dict>
     <key>NSCameraUsageDescription</key>
     <string>Proxyan cần quyền Camera để quét mã QR cấu hình Proxy.</string>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Proxyan sử dụng Face ID để mở khóa ứng dụng và bảo vệ cấu hình VPN.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Proxyan cần truy cập mạng nội bộ (Hotspot) để kết nối tới máy chủ Proxyan trên Android.</string>
     <key>UIApplicationSceneManifest</key>
@@ -49,6 +51,10 @@
         <key>UIApplicationSupportsMultipleScenes</key>
         <false/>
     </dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

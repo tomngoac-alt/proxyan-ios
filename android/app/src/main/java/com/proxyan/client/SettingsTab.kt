@@ -156,6 +156,114 @@ fun MainActivity.buildSettingsTab(): View {
     liveUpdaters.add { updateSysBatteryUi() }
     root.addView(appCard)
 
+    // ==================== APP LOCK & LOG PRIVACY (v5.6) ====================
+    val lockCard = Ui.card(ctx, 14)
+    lockCard.addView(Ui.sectionTitle(ctx, "🔒 KHÓA ỨNG DỤNG & BẢO MẬT NHẬT KÝ (v5.6)", AppColors.CYAN))
+    if (SharedStore.appLockEnabled && SharedStore.appLockPinHash.isNotEmpty()) {
+        lockCard.addView(Ui.text(ctx, "Đã bật khóa (PIN 4 số) — Tự khóa khi rời app.", 12f, AppColors.EMERALD, bold = true).apply {
+            setPadding(0, Ui.dp(ctx, 8), 0, 0)
+        })
+        val lockBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        Ui.addRowItem(lockBtnRow, Ui.actionButton(ctx, "🔒 Khóa ngay", AppColors.BLUE, heightDp = 34, textSizeSp = 11.5f) {
+            lockAppNow()
+            VpnManager.infoBanner = "🔒 Đã khóa ứng dụng"
+            rebuildCurrentTab()
+        }, 1f)
+        Ui.addRowItem(lockBtnRow, Ui.actionButton(ctx, "Tắt khóa (xóa PIN)", AppColors.PILL_DARK, AppColors.RED, heightDp = 34, textSizeSp = 11.5f) {
+            disableAppLock()
+            rebuildCurrentTab()
+        }, 1f, 8)
+        lockCard.addView(lockBtnRow)
+    } else {
+        lockCard.addView(Ui.text(ctx, "Nhập mã PIN 4 số để bật khóa ứng dụng:", 12f, AppColors.TEXT_SUB).apply {
+            setPadding(0, Ui.dp(ctx, 6), 0, 0)
+        })
+        val pinEt = Ui.editText(ctx, appLockPinDraft, "PIN 4 chữ số", InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD) { value ->
+            appLockPinDraft = value.filter { it.isDigit() }.take(4)
+        }.apply {
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4))
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 6)
+        }
+        lockCard.addView(pinEt)
+        val setPinBtn = Ui.actionButton(ctx, "Bật khóa ứng dụng", AppColors.BLUE, heightDp = 36, textSizeSp = 12f) {
+            if (setAppLockPin(appLockPinDraft)) {
+                appLockPinDraft = ""
+            }
+            rebuildCurrentTab()
+        }
+        (setPinBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+        lockCard.addView(setPinBtn)
+    }
+    val lockMsg = if (appLockError.isNotEmpty()) appLockError else appLockMessage
+    if (lockMsg.isNotEmpty()) {
+        lockCard.addView(Ui.text(ctx, lockMsg, 11f, if (appLockError.isNotEmpty()) AppColors.RED else AppColors.EMERALD, bold = true).apply {
+            setPadding(0, Ui.dp(ctx, 6), 0, 0)
+        })
+    }
+    lockCard.addView(Ui.divider(ctx))
+    lockCard.addView(settingsToggleBlock(
+        ctx,
+        "Ẩn thông tin nhạy cảm trong nhật ký (Hide Log Secrets)",
+        "Tự che IP, URL, token/uuid/password/SNI khi xem hoặc copy nhật ký.",
+        config.hideLogSecrets
+    ) { v ->
+        config.hideLogSecrets = v
+        SharedStore.saveConfig(config)
+        rebuildCurrentTab()
+    })
+    root.addView(lockCard)
+
+    // ==================== SCHEDULE AUTO ON/OFF (v5.6) ====================
+    val schedCard = Ui.card(ctx, 14)
+    schedCard.addView(Ui.sectionTitle(ctx, "⏰ HẸN GIỜ TỰ BẬT / TẮT VPN (SCHEDULE)", AppColors.EMERALD))
+    schedCard.addView(settingsToggleBlock(
+        ctx,
+        "Bật lịch tự động theo khung giờ",
+        "Hỗ trợ qua đêm (vd 23:00 → 07:00). Tự kiểm tra mỗi 30 giây.",
+        config.scheduleEnabled
+    ) { v ->
+        config.scheduleEnabled = v
+        SharedStore.saveConfig(config)
+        SmartAutoVpnWatcher.scheduleEvaluate(ctx, 300L)
+        rebuildCurrentTab()
+    })
+    if (config.scheduleEnabled) {
+        fun fmtMin(m: Int): String = String.format(Locale.US, "%02d:%02d", m / 60, m % 60)
+        fun parseMin(s: String, fallback: Int): Int {
+            val parts = s.trim().split(":")
+            val h = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: return fallback
+            val mn = parts.getOrNull(1)?.trim()?.toIntOrNull() ?: return fallback
+            if (h !in 0..23 || mn !in 0..59) return fallback
+            return h * 60 + mn
+        }
+        val timeRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+        val startCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        startCol.addView(Ui.text(ctx, "Bắt đầu (HH:mm):", 11f, AppColors.TEXT_SUB, bold = true))
+        startCol.addView(Ui.editText(ctx, fmtMin(config.scheduleStartMinute), "07:00", InputType.TYPE_CLASS_DATETIME) { v ->
+            val parsed = parseMin(v, config.scheduleStartMinute)
+            if (parsed != config.scheduleStartMinute) {
+                config.scheduleStartMinute = parsed
+                SharedStore.saveConfig(config)
+            }
+        }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 4) })
+        Ui.addRowItem(timeRow, startCol, 1f)
+        val endCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        endCol.addView(Ui.text(ctx, "Kết thúc (HH:mm):", 11f, AppColors.TEXT_SUB, bold = true))
+        endCol.addView(Ui.editText(ctx, fmtMin(config.scheduleEndMinute), "23:00", InputType.TYPE_CLASS_DATETIME) { v ->
+            val parsed = parseMin(v, config.scheduleEndMinute)
+            if (parsed != config.scheduleEndMinute) {
+                config.scheduleEndMinute = parsed
+                SharedStore.saveConfig(config)
+            }
+        }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 4) })
+        Ui.addRowItem(timeRow, endCol, 1f, 10)
+        schedCard.addView(timeRow)
+        schedCard.addView(Ui.text(ctx, "Khung giờ ${fmtMin(config.scheduleStartMinute)} → ${fmtMin(config.scheduleEndMinute)} (hỗ trợ qua đêm)", 11f, AppColors.CYAN, bold = true, mono = true).apply {
+            setPadding(0, Ui.dp(ctx, 6), 0, 0)
+        })
+    }
+    root.addView(schedCard)
+
     // ==================== MAGIC V2RAY QUICK CARD ====================
     val magicCard = Ui.card(ctx, 14)
     magicCard.addView(Ui.sectionTitle(ctx, "SPOOF SNI & CHỐNG CHẶN DPI (MAGIC V2RAY)", AppColors.CYAN))
@@ -591,6 +699,70 @@ fun MainActivity.buildSettingsTab(): View {
         resetConnections()
     }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) })
     root.addView(diagCard)
+
+    // ==================== ONE-TAP FULL DIAGNOSTICS (v5.6) ====================
+    val fullDiagCard = Ui.card(ctx, 14)
+    fullDiagCard.addView(Ui.sectionTitle(ctx, "🩺 CHẨN ĐOÁN TOÀN DIỆN 1 CHẠM (v5.6)", AppColors.CYAN))
+    val fullDiagBtn = Ui.actionButton(
+        ctx,
+        if (isRunningDiagnostics) "⏳ Đang chẩn đoán toàn diện..." else "🩺 Chẩn đoán toàn diện (IPv4/6 • DNS • UDP • MTU • Nhà mạng)",
+        AppColors.BLUE,
+        heightDp = 38,
+        textSizeSp = 12f
+    ) {
+        if (!isRunningDiagnostics) runFullDiagnostics()
+    }
+    (fullDiagBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    fullDiagCard.addView(fullDiagBtn)
+    val fullDiagBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    fullDiagCard.addView(fullDiagBox)
+    fun renderFullDiag() {
+        fullDiagBtn.text = if (isRunningDiagnostics) "⏳ Đang chẩn đoán toàn diện..." else "🩺 Chẩn đoán toàn diện (IPv4/6 • DNS • UDP • MTU • Nhà mạng)"
+        fullDiagBox.removeAllViews()
+        val d = fullDiagnostics
+        if (d == null) {
+            fullDiagBox.addView(Ui.text(
+                ctx,
+                if (isRunningDiagnostics) "Đang kiểm tra IPv4/IPv6, DNS leak, UDP STUN, MTU và nhà mạng..." else "Bấm Chẩn đoán để xem tổng hợp IPv4/6, DNS, UDP, MTU, nhà mạng và độ trễ 1.1.1.1",
+                11f,
+                AppColors.TEXT_SUB
+            ))
+            return
+        }
+        fun diagLine(title: String, value: String, color: Int) {
+            val row = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 4), 0, 0) }
+            Ui.addRowItem(row, Ui.text(ctx, title, 11f, AppColors.TEXT_SUB, bold = true), 0.75f)
+            Ui.addRowItem(row, Ui.text(ctx, value, 11f, color, bold = true, mono = true), 1.6f, 6)
+            fullDiagBox.addView(row)
+        }
+        diagLine("IPv4 / Nhà mạng", if (d.carrierText.isEmpty()) d.ipv4 else "${d.ipv4} • ${d.carrierText}", AppColors.TEXT_MAIN)
+        diagLine("IPv6 Leak", d.ipv6Status, if (d.isIpv6Leaking) AppColors.AMBER else AppColors.EMERALD)
+        diagLine("DNS", d.dnsResolverText, if (d.isDnsSafe) AppColors.EMERALD else AppColors.AMBER)
+        diagLine("UDP / STUN", d.udpStatusText, if (d.isUdpOk) AppColors.EMERALD else AppColors.AMBER)
+        diagLine("MTU đường truyền", d.mtuText, AppColors.CYAN)
+        d.latencyMs?.let { lat ->
+            diagLine("Ping 1.1.1.1:443", "$lat ms", if (lat < 150) AppColors.EMERALD else AppColors.AMBER)
+        }
+        val rec = d.recommendedMtu
+        if (rec != null && rec != config.mtu) {
+            val applyMtu = Ui.smallButton(ctx, "Áp dụng MTU khuyến nghị $rec", AppColors.EMERALD, AppColors.TEXT_MAIN, 30) {
+                config.mtu = rec
+                SharedStore.saveConfig(config)
+                VpnManager.infoBanner = "✓ Đã áp MTU khuyến nghị $rec"
+                rebuildCurrentTab()
+            }
+            (applyMtu.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+            fullDiagBox.addView(applyMtu)
+        }
+    }
+    renderFullDiag()
+    liveUpdaters.add { renderFullDiag() }
+    root.addView(fullDiagCard)
 
     // ==================== LOGS ====================
     val logCard = Ui.card(ctx, 14)

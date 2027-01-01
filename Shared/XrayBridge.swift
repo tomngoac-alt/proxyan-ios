@@ -53,6 +53,180 @@ public enum XrayBridge {
         "domain:ambientdigitalgroup.com"
     ]
 
+    /// Aggressive blocklist (v5.6): extra trackers, telemetry, malware, phishing & shady VN ad networks.
+    private static let aggressiveAdBlocklist: [String] = [
+        "domain:googletagmanager.com",
+        "domain:google-analytics.com",
+        "domain:analytics.google.com",
+        "domain:ssl.google-analytics.com",
+        "domain:stats.g.doubleclick.net",
+        "domain:adservice.google.com.vn",
+        "domain:pagead2.googlesyndication.com",
+        "domain:tpc.googlesyndication.com",
+        "domain:syndication.twitter.com",
+        "domain:ads.twitter.com",
+        "domain:an.facebook.com",
+        "domain:connect.facebook.net",
+        "domain:ads.facebook.com",
+        "domain:ads.linkedin.com",
+        "domain:ads.pinterest.com",
+        "domain:ads.tiktok.com",
+        "domain:analytics.tiktok.com",
+        "domain:log-api.tiktok.com",
+        "domain:mon.tiktokv.com",
+        "domain:applog.musical.ly",
+        "domain:ads.bing.com",
+        "domain:ads.yahoo.com",
+        "domain:advertising.com",
+        "domain:adtechus.com",
+        "domain:pubmatic.com",
+        "domain:rubiconproject.com",
+        "domain:openx.net",
+        "domain:casalemedia.com",
+        "domain:indexww.com",
+        "domain:33across.com",
+        "domain:sharethrough.com",
+        "domain:spotxchange.com",
+        "domain:teads.tv",
+        "domain:smartadserver.com",
+        "domain:adform.net",
+        "domain:flashtalking.com",
+        "domain:serving-sys.com",
+        "domain:advertising.yahoo.com",
+        "domain:adsafeprotected.com",
+        "domain:moatads.com",
+        "domain:doubleverify.com",
+        "domain:quantserve.com",
+        "domain:quantcount.com",
+        "domain:bluekai.com",
+        "domain:demdex.net",
+        "domain:omtrdc.net",
+        "domain:everesttech.net",
+        "domain:krxd.net",
+        "domain:adsrvr.org",
+        "domain:mathtag.com",
+        "domain:simpli.fi",
+        "domain:turn.com",
+        "domain:tapad.com",
+        "domain:zedo.com",
+        "domain:adroll.com",
+        "domain:bidswitch.net",
+        "domain:contextweb.com",
+        "domain:gumgum.com",
+        "domain:lijit.com",
+        "domain:media.net",
+        "domain:mgid.com",
+        "domain:revcontent.com",
+        "domain:zergnet.com",
+        "domain:bidvertiser.com",
+        "domain:adcash.com",
+        "domain:adsterra.com",
+        "domain:clickadu.com",
+        "domain:hilltopads.net",
+        "domain:trafficjunky.net",
+        "domain:trafficstars.com",
+        "domain:exoClick.com",
+        "domain:ad-maven.com",
+        "domain:popcash.net",
+        "domain:adf.ly",
+        "domain:shorte.st",
+        "domain:ouo.io",
+        "domain:criteo.net",
+        "domain:criteo.com",
+        "domain:metrika.yandex.ru",
+        "domain:an.yandex.ru",
+        "domain:ads.yandex.com",
+        "domain:mc.yandex.ru",
+        "domain:applovin.com",
+        "domain:applvn.com",
+        "domain:adjust.com",
+        "domain:appsflyer.com",
+        "domain:kochava.com",
+        "domain:branch.io",
+        "domain:singular.net",
+        "domain:tenjin.io",
+        "domain:amplitude.com",
+        "domain:mixpanel.com",
+        "domain:segment.com",
+        "domain:segment.io",
+        "domain:braze.com",
+        "domain:appboy.com",
+        "domain:onesignal.com",
+        "domain:urbanairship.com",
+        "domain:flurry.com",
+        "domain:yahoo-mbflurry.com",
+        "domain:crashlytics.com",
+        "domain:firebase-settings.crashlytics.com",
+        "domain:settings.crashlytics.com",
+        "domain:app-measurement.com",
+        "domain:analytics.google.com",
+        "domain:firebaselogging.googleapis.com",
+        "domain:adtrace.io",
+        "domain:adsmoloco.com",
+        "domain:inmobi.com",
+        "domain:smaato.net",
+        "domain:startappservice.com",
+        "domain:tapjoy.com",
+        "domain:vungle.net",
+        "domain:supersonicads.com",
+        "domain:fyber.com",
+        "domain:inner-active.mobi",
+        "domain:aerserv.com",
+        "domain:adcolony.com",
+        "domain:adcolony.com.vn",
+        "domain:mobilecore.com",
+        "domain:inmobia.io",
+        "domain:phunware.com",
+        "domain:millennialmedia.com",
+        "domain:mydas.mobi",
+        "domain:adflex.vn",
+        "domain:adsplay.net",
+        "domain:advertisingvietnam.com",
+        "domain:eclickads.com",
+        "domain:ads.nghenhinvietnam.vn",
+        "domain:ambientdigital.com.vn",
+        "domain:admatrix.vn",
+        "domain:media247.vn",
+        "domain:cleverads.vn",
+        "domain:adskeeper.co.uk",
+        "domain:mgid.com.vn",
+        "domain:oclasrv.com",
+        "domain:onclickads.net",
+        "domain:onclkds.com",
+        "domain:popmyads.com",
+        "domain:gainmoneyfast.com",
+        "domain:pushnami.com",
+        "domain:onesignal.com",
+        "domain:pushcrew.com",
+        "domain:vwo.com",
+        "domain:optimizely.com",
+        "domain:hotjar.com",
+        "domain:mouseflow.com",
+        "domain:fullstory.com",
+        "domain:inspectlet.com",
+        "domain:clarity.ms",
+        "domain:newrelic.com",
+        "domain:datadoghq.com",
+        "domain:bugsnag.com",
+        "domain:sentry-cdn.com",
+        "domain:coinhive.com",
+        "domain:coin-hive.com",
+        "domain:cryptoloot.pro",
+        "domain:webminepool.com",
+        "domain:minero.cc",
+        "domain:adfoc.us",
+        "domain:linkbucks.com",
+        "domain:efreedom.top",
+        "domain:androidads.net",
+        "domain:androidpornads.com",
+        "domain:adulthubads.com",
+        "domain:trafficbank.net",
+        "domain:clksite.com",
+        "domain:juicyads.com",
+        "domain:adultforce.com",
+        "domain:xmlporn.com"
+    ]
+
     /// Ultra-lightweight (<10 KB RAM, zero geosite.dat) Vietnamese direct-routing rules.
     private static let vnDirectDomainRules: [String] = [
         "domain:vn",
@@ -77,6 +251,126 @@ public enum XrayBridge {
         "domain:vnggames.com",
         "domain:zingplay.com"
     ]
+
+    /// v5.7 Multi-Node Service Routing domain sets
+    public static let aiServiceDomains: [String] = [
+        "domain:openai.com",
+        "domain:chatgpt.com",
+        "domain:oaistatic.com",
+        "domain:oaiusercontent.com",
+        "domain:anthropic.com",
+        "domain:claude.ai",
+        "domain:gemini.google.com",
+        "domain:generativelanguage.googleapis.com",
+        "domain:aistudio.google.com",
+        "domain:perplexity.ai",
+        "domain:copilot.microsoft.com",
+        "domain:grok.com",
+        "domain:x.ai"
+    ]
+
+    public static let mediaServiceDomains: [String] = [
+        "domain:youtube.com",
+        "domain:youtu.be",
+        "domain:googlevideo.com",
+        "domain:ytimg.com",
+        "domain:ggpht.com",
+        "domain:tiktok.com",
+        "domain:tiktokv.com",
+        "domain:tiktokcdn.com",
+        "domain:musical.ly",
+        "domain:netflix.com",
+        "domain:nflxvideo.net",
+        "domain:nflxso.net",
+        "domain:spotify.com",
+        "domain:scdn.co"
+    ]
+
+    public static let socialServiceDomains: [String] = [
+        "domain:telegram.org",
+        "domain:t.me",
+        "domain:tdesktop.com",
+        "domain:discord.com",
+        "domain:discord.gg",
+        "domain:discordapp.com",
+        "domain:discordapp.net",
+        "domain:facebook.com",
+        "domain:fbcdn.net",
+        "domain:instagram.com",
+        "domain:cdninstagram.com",
+        "domain:x.com",
+        "domain:twitter.com",
+        "domain:twimg.com",
+        "domain:reddit.com"
+    ]
+
+    private static func buildSecondaryOutbound(
+        profile: SavedProxyProfile,
+        tag: String,
+        autoSpoofSni: Bool,
+        enableSpoofSni: Bool,
+        spoofSni: String,
+        spoofMode: SpoofSniMode,
+        customVerifyCertNames: String,
+        enableTlsFragment: Bool,
+        fragmentPackets: String,
+        fragmentLength: String,
+        fragmentInterval: String,
+        fragmentMaxSplit: String,
+        enableMux: Bool,
+        muxConcurrency: Int,
+        enableUdpNoise: Bool,
+        udpNoiseLength: String,
+        gamingMode: Bool
+    ) -> [String: Any]? {
+        let pCfg = profile.config
+        var ob: [String: Any]
+        if pCfg.protocolType.usesXrayCore {
+            let trimmed = pCfg.rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let conv = invoke(method: "convertShareLinksToXrayJson", payload: ["text": trimmed])
+            guard conv.success, let dataDict = conv.data as? [String: Any],
+                  let primary = extractPrimaryProxyOutbound(from: dataDict) else {
+                return nil
+            }
+            ob = primary
+        } else {
+            guard !pCfg.host.isEmpty, (1...65535).contains(pCfg.port) else { return nil }
+            var server: [String: Any] = ["address": pCfg.host, "port": pCfg.port]
+            if !pCfg.username.isEmpty || !pCfg.password.isEmpty {
+                server["users"] = [["user": pCfg.username, "pass": pCfg.password]]
+            }
+            ob = [
+                "protocol": pCfg.protocolType == .http ? "http" : "socks",
+                "settings": ["servers": [server]]
+            ]
+        }
+        ob["tag"] = tag
+        if pCfg.protocolType.usesXrayCore {
+            tuneAndApplyMagicDpi(
+                &ob,
+                rawShareLink: pCfg.rawUri,
+                fallbackHost: pCfg.host,
+                nodeSpoofSni: pCfg.nodeSpoofSni,
+                autoSpoofSni: autoSpoofSni,
+                enableSpoofSni: enableSpoofSni,
+                spoofSni: spoofSni,
+                spoofMode: spoofMode,
+                customVerifyCertNames: customVerifyCertNames,
+                enableTlsFragment: enableTlsFragment,
+                fragmentPackets: fragmentPackets,
+                fragmentLength: fragmentLength,
+                fragmentInterval: fragmentInterval,
+                fragmentMaxSplit: fragmentMaxSplit,
+                enableMux: enableMux,
+                muxConcurrency: muxConcurrency,
+                enableUdpNoise: enableUdpNoise,
+                udpNoiseLength: udpNoiseLength,
+                gamingMode: gamingMode
+            )
+        }
+        return ob
+    }
 
     public static let httpModeVnExceptionDomains: [String] = [
         "*.vn",
@@ -267,7 +561,7 @@ public enum XrayBridge {
         return (domains, ips)
     }
 
-    public static func buildRemoteDohServers(from rawList: [String]) -> [String] {
+    public static func buildRemoteDohServers(from rawList: [String], mode: DnsPrivacyMode = .auto) -> [String] {
         let cleaned = rawList.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let source = cleaned.isEmpty ? ["1.1.1.1", "8.8.8.8"] : cleaned
         let dohMap: [String: String] = [
@@ -277,19 +571,63 @@ public enum XrayBridge {
             "8.8.8.8": "https://8.8.8.8/dns-query",
             "8.8.4.4": "https://8.8.4.4/dns-query",
             "9.9.9.9": "https://9.9.9.9/dns-query",
-            "149.112.112.112": "https://149.112.112.112/dns-query"
+            "149.112.112.112": "https://149.112.112.112/dns-query",
+            "94.140.14.14": "https://dns.adguard-dns.com/dns-query",
+            "94.140.15.15": "https://dns.adguard-dns.com/dns-query"
         ]
+        let doqMap: [String: String] = [
+            "1.1.1.1": "quic+local://1.1.1.1",
+            "1.0.0.1": "quic+local://1.0.0.1",
+            "8.8.8.8": "quic+local://8.8.8.8",
+            "8.8.4.4": "quic+local://8.8.4.4",
+            "9.9.9.9": "quic+local://9.9.9.9",
+            "149.112.112.112": "quic+local://149.112.112.112"
+        ]
+
+        func extractHost(_ srv: String) -> String {
+            var s = srv.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let r = s.range(of: "://") { s = String(s[r.upperBound...]) }
+            if let slash = s.firstIndex(of: "/") { s = String(s[..<slash]) }
+            if let colon = s.firstIndex(of: ":"), !s.contains("[") { s = String(s[..<colon]) }
+            return s.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+        }
+
         var result: [String] = []
         for srv in source {
             let lower = srv.lowercased()
-            if lower.hasPrefix("https://") || lower.hasPrefix("tcp://") || lower.hasPrefix("udp://") {
-                if !result.contains(srv) { result.append(srv) }
-            } else if let mapped = dohMap[srv] {
-                if !result.contains(mapped) { result.append(mapped) }
-            } else {
-                let clean = lower.replacingOccurrences(of: "udp+local://", with: "")
-                    .replacingOccurrences(of: "udp://", with: "")
-                if !result.contains(clean) { result.append(clean) }
+            let cleanHost = extractHost(srv)
+            switch mode {
+            case .plain:
+                let target = cleanHost.isEmpty ? srv : cleanHost
+                if !result.contains(target) { result.append(target) }
+            case .doq:
+                if lower.hasPrefix("quic+local://") || lower.hasPrefix("quic://") {
+                    if !result.contains(srv) { result.append(srv) }
+                } else if let mapped = doqMap[cleanHost] {
+                    if !result.contains(mapped) { result.append(mapped) }
+                } else if !cleanHost.isEmpty {
+                    let q = "quic+local://\(cleanHost)"
+                    if !result.contains(q) { result.append(q) }
+                }
+            case .doh:
+                if lower.hasPrefix("https://") || lower.hasPrefix("https+local://") {
+                    if !result.contains(srv) { result.append(srv) }
+                } else if let mapped = dohMap[cleanHost] {
+                    if !result.contains(mapped) { result.append(mapped) }
+                } else if !cleanHost.isEmpty {
+                    let h = "https://\(cleanHost)/dns-query"
+                    if !result.contains(h) { result.append(h) }
+                }
+            case .auto:
+                if lower.hasPrefix("https://") || lower.hasPrefix("tcp://") || lower.hasPrefix("udp://") || lower.hasPrefix("quic+local://") {
+                    if !result.contains(srv) { result.append(srv) }
+                } else if let mapped = dohMap[srv] {
+                    if !result.contains(mapped) { result.append(mapped) }
+                } else {
+                    let clean = lower.replacingOccurrences(of: "udp+local://", with: "")
+                        .replacingOccurrences(of: "udp://", with: "")
+                    if !result.contains(clean) { result.append(clean) }
+                }
             }
         }
         return result.isEmpty ? ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"] : result
@@ -450,7 +788,8 @@ public enum XrayBridge {
         enableMux: Bool = false,
         muxConcurrency: Int = 8,
         enableUdpNoise: Bool = false,
-        udpNoiseLength: String = "16-64"
+        udpNoiseLength: String = "16-64",
+        gamingMode: Bool = false
     ) {
         let proto = ((proxyOutbound["protocol"] as? String) ?? "").lowercased()
         var streamSettings = (proxyOutbound["streamSettings"] as? [String: Any]) ?? [:]
@@ -644,11 +983,14 @@ public enum XrayBridge {
             }
         }
 
-        // 6. Base TCP keepalive tuning
+        // 6. Base TCP keepalive tuning (gamingMode boosts responsiveness / lower dead-socket idle)
         var sockopt = (streamSettings["sockopt"] as? [String: Any]) ?? [:]
         sockopt["tcpNoDelay"] = true
-        sockopt["tcpKeepAliveIdle"] = 45
-        sockopt["tcpKeepAliveInterval"] = 15
+        sockopt["tcpKeepAliveIdle"] = gamingMode ? 15 : 45
+        sockopt["tcpKeepAliveInterval"] = gamingMode ? 5 : 15
+        if gamingMode {
+            sockopt["tcpFastOpen"] = true
+        }
         streamSettings["sockopt"] = sockopt
         proxyOutbound["streamSettings"] = streamSettings
 
@@ -669,7 +1011,7 @@ public enum XrayBridge {
                 proxyOutbound["mux"] = [
                     "enabled": true,
                     "concurrency": hasVisionFlow ? -1 : safeConc,
-                    "xudpConcurrency": safeConc,
+                    "xudpConcurrency": gamingMode ? min(safeConc, 4) : safeConc,
                     "xudpProxyUDP443": "allow"
                 ]
             }
@@ -702,6 +1044,18 @@ public enum XrayBridge {
         muxConcurrency: Int = 8,
         enableUdpNoise: Bool = false,
         udpNoiseLength: String = "16-64",
+        allowDomains: [String] = [],
+        customBlocklistRules: [String] = [],
+        adBlockLevel: AdBlockLevel = .basic,
+        dnsPrivacyMode: DnsPrivacyMode = .auto,
+        enableFakeDns: Bool = false,
+        gamingMode: Bool = false,
+        chainEntryProfile: SavedProxyProfile? = nil,
+        serviceAiProfile: SavedProxyProfile? = nil,
+        serviceMediaProfile: SavedProxyProfile? = nil,
+        serviceSocialProfile: SavedProxyProfile? = nil,
+        extraBootstrapHosts: [String: [String]] = [:],
+        trafficAccessLogPath: String? = nil,
         bootstrapHost: String? = nil,
         bootstrapIPs: [String] = [],
         isIPv6OnlyServer: Bool = false
@@ -733,8 +1087,81 @@ public enum XrayBridge {
             enableMux: enableMux,
             muxConcurrency: muxConcurrency,
             enableUdpNoise: enableUdpNoise,
-            udpNoiseLength: udpNoiseLength
+            udpNoiseLength: udpNoiseLength,
+            gamingMode: gamingMode
         )
+
+        var outboundsList: [[String: Any]] = []
+        var extraServiceRules: [[String: Any]] = []
+
+        // v5.7 Proxy Chain (2-hop: Exit `proxy` dials through Entry `chain-entry`)
+        var chainEntryOutbound: [String: Any]? = nil
+        if let entry = chainEntryProfile,
+           entry.config.rawUri != link || entry.config.host != (bootstrapHost ?? "") {
+            if let entryOb = buildSecondaryOutbound(
+                profile: entry,
+                tag: "chain-entry",
+                autoSpoofSni: autoSpoofSni,
+                enableSpoofSni: enableSpoofSni,
+                spoofSni: spoofSni,
+                spoofMode: spoofMode,
+                customVerifyCertNames: verifyPeerCertByName,
+                enableTlsFragment: enableTlsFragment,
+                fragmentPackets: fragmentPackets,
+                fragmentLength: fragmentLength,
+                fragmentInterval: fragmentInterval,
+                fragmentMaxSplit: fragmentMaxSplit,
+                enableMux: enableMux,
+                muxConcurrency: muxConcurrency,
+                enableUdpNoise: enableUdpNoise,
+                udpNoiseLength: udpNoiseLength,
+                gamingMode: gamingMode
+            ) {
+                proxyOutbound["proxySettings"] = ["tag": "chain-entry"]
+                chainEntryOutbound = entryOb
+            }
+        }
+
+        outboundsList.append(proxyOutbound)
+        if let entryOb = chainEntryOutbound {
+            outboundsList.append(entryOb)
+        }
+
+        // v5.7 Multi-Node Service Routing (AI / Media / Social)
+        let serviceBindings: [(SavedProxyProfile?, String, [String])] = [
+            (serviceAiProfile, "svc-ai", aiServiceDomains),
+            (serviceMediaProfile, "svc-media", mediaServiceDomains),
+            (serviceSocialProfile, "svc-social", socialServiceDomains)
+        ]
+        for (profOpt, tag, domains) in serviceBindings {
+            guard let prof = profOpt else { continue }
+            if let svcOb = buildSecondaryOutbound(
+                profile: prof,
+                tag: tag,
+                autoSpoofSni: autoSpoofSni,
+                enableSpoofSni: enableSpoofSni,
+                spoofSni: spoofSni,
+                spoofMode: spoofMode,
+                customVerifyCertNames: verifyPeerCertByName,
+                enableTlsFragment: enableTlsFragment,
+                fragmentPackets: fragmentPackets,
+                fragmentLength: fragmentLength,
+                fragmentInterval: fragmentInterval,
+                fragmentMaxSplit: fragmentMaxSplit,
+                enableMux: enableMux,
+                muxConcurrency: muxConcurrency,
+                enableUdpNoise: enableUdpNoise,
+                udpNoiseLength: udpNoiseLength,
+                gamingMode: gamingMode
+            ) {
+                outboundsList.append(svcOb)
+                extraServiceRules.append([
+                    "type": "field",
+                    "domain": domains,
+                    "outboundTag": tag
+                ])
+            }
+        }
 
         let directOutbound: [String: Any] = [
             "tag": "direct",
@@ -752,6 +1179,8 @@ public enum XrayBridge {
             "settings": [:]
         ]
 
+        var sniffOverrides = ["http", "tls", "quic"]
+        if enableFakeDns { sniffOverrides.append("fakedns") }
         let socksInbound: [String: Any] = [
             "tag": "socks-in",
             "listen": "127.0.0.1",
@@ -763,19 +1192,44 @@ public enum XrayBridge {
             ],
             "sniffing": [
                 "enabled": true,
-                "destOverride": ["http", "tls", "quic"],
+                "destOverride": sniffOverrides,
                 "routeOnly": false
             ]
         ]
 
         var rules: [[String: Any]] = []
 
+        // 0. Whitelist (allowDomains) ALWAYS direct, even if matched by adblock/blocklist
+        let parsedAllowed = parseSmartRoutingTargets(allowDomains)
+        if !parsedAllowed.domains.isEmpty {
+            rules.append([
+                "type": "field",
+                "domain": parsedAllowed.domains,
+                "outboundTag": "direct"
+            ])
+        }
+        if !parsedAllowed.ips.isEmpty {
+            rules.append([
+                "type": "field",
+                "ip": parsedAllowed.ips,
+                "outboundTag": "direct"
+            ])
+        }
+
         let parsedBlocked = parseSmartRoutingTargets(blockedDomains)
         var combinedBlockedDomains = parsedBlocked.domains
-        if blockAds {
+        if adBlockLevel != .off {
             for adRule in adDomainBlocklist where !combinedBlockedDomains.contains(adRule) {
                 combinedBlockedDomains.append(adRule)
             }
+            if adBlockLevel == .aggressive {
+                for adRule in aggressiveAdBlocklist where !combinedBlockedDomains.contains(adRule) {
+                    combinedBlockedDomains.append(adRule)
+                }
+            }
+        }
+        for customRule in customBlocklistRules where !combinedBlockedDomains.contains(customRule) {
+            combinedBlockedDomains.append(customRule)
         }
         if !combinedBlockedDomains.isEmpty {
             rules.append([
@@ -850,42 +1304,82 @@ public enum XrayBridge {
             ])
         }
 
-        let remoteDns = buildRemoteDohServers(from: dnsServers)
+        if !extraServiceRules.isEmpty {
+            rules.append(contentsOf: extraServiceRules)
+        }
+
+        let remoteDnsBase = buildRemoteDohServers(from: dnsServers, mode: dnsPrivacyMode)
+        var remoteDns = remoteDnsBase
+        if enableFakeDns {
+            remoteDns.insert("fakedns", at: 0)
+        }
         var dnsDict: [String: Any] = [
             "servers": remoteDns,
             "queryStrategy": domainStrategy,
             "enableParallelQuery": true
         ]
+        var dnsHosts: [String: Any] = [:]
         if let host = bootstrapHost?.trimmingCharacters(in: .whitespacesAndNewlines),
            !host.isEmpty,
            bootstrapIPs.isEmpty == false {
             let ipOnlyHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             if !NetworkDiagnostics.isRawIPAddress(ipOnlyHost) {
-                dnsDict["hosts"] = [ipOnlyHost: bootstrapIPs]
+                dnsHosts[ipOnlyHost] = bootstrapIPs
             }
         }
+        for (h, ips) in extraBootstrapHosts {
+            let cleanH = h.trimmingCharacters(in: CharacterSet(charactersIn: "[] "))
+            if !cleanH.isEmpty && !ips.isEmpty && !NetworkDiagnostics.isRawIPAddress(cleanH) && dnsHosts[cleanH] == nil {
+                dnsHosts[cleanH] = ips
+            }
+        }
+        if !dnsHosts.isEmpty {
+            dnsDict["hosts"] = dnsHosts
+        }
 
-        let fullConfig: [String: Any] = [
-            "log": ["loglevel": "none"],
+        let policyLevel: [String: Any] = gamingMode ? [
+            "handshake": 2,
+            "connIdle": 300,
+            "uplinkOnly": 0,
+            "downlinkOnly": 0,
+            "bufferSize": 4
+        ] : [
+            "handshake": 4,
+            "connIdle": 180,
+            "uplinkOnly": 1,
+            "downlinkOnly": 2,
+            "bufferSize": 4
+        ]
+
+        outboundsList.append(contentsOf: [directOutbound, blockOutbound, dnsOutbound])
+
+        var logDict: [String: Any] = ["loglevel": "none"]
+        if let accessPath = trafficAccessLogPath, !accessPath.isEmpty {
+            logDict = ["loglevel": "warning", "access": accessPath]
+        }
+
+        var fullConfig: [String: Any] = [
+            "log": logDict,
             "policy": [
                 "levels": [
-                    "0": [
-                        "handshake": 4,
-                        "connIdle": 180,
-                        "uplinkOnly": 1,
-                        "downlinkOnly": 2,
-                        "bufferSize": 4
-                    ]
+                    "0": policyLevel
                 ]
             ],
             "dns": dnsDict,
             "inbounds": [socksInbound],
-            "outbounds": [proxyOutbound, directOutbound, blockOutbound, dnsOutbound],
+            "outbounds": outboundsList,
             "routing": [
                 "domainStrategy": "AsIs",
                 "rules": rules
             ]
         ]
+        if enableFakeDns {
+            // Non-overlapping pool (TUN uses 198.18.0.0/16 on iOS; 198.19.0.0/16 avoids clash)
+            fullConfig["fakedns"] = [
+                "ipPool": "198.19.0.0/16",
+                "poolSize": 65535
+            ]
+        }
 
         guard let jsonData = try? JSONSerialization.data(withJSONObject: fullConfig),
               let jsonStr = String(data: jsonData, encoding: .utf8) else {
@@ -957,7 +1451,8 @@ public enum XrayBridge {
                 enableMux: globalConfig?.enableMux ?? false,
                 muxConcurrency: globalConfig?.muxConcurrency ?? 8,
                 enableUdpNoise: globalConfig?.enableUdpNoise ?? false,
-                udpNoiseLength: globalConfig?.udpNoiseLength ?? "16-64"
+                udpNoiseLength: globalConfig?.udpNoiseLength ?? "16-64",
+                gamingMode: globalConfig?.gamingMode ?? false
             )
             let pingCfg: [String: Any] = [
                 "log": ["loglevel": "none"],
