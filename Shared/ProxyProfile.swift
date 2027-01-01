@@ -72,6 +72,25 @@ public enum RoutingMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public enum SpoofSniMode: String, Codable, CaseIterable, Identifiable {
+    case tlsRecordSplit = "tls_split"
+    case tlsOnly = "tls_only"
+    case tlsAndHttpHost = "tls_ws_host"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .tlsRecordSplit:
+            return "TLS SNI + Tách Record (Chuẩn iOS non-root)"
+        case .tlsOnly:
+            return "Chỉ ghi đè TLS SNI"
+        case .tlsAndHttpHost:
+            return "TLS SNI + HTTP/WS Host (4G Bug Host)"
+        }
+    }
+}
+
 public struct ProxyConfigModel: Codable, Equatable {
     public var protocolType: ProxyProtocol
     public var rawUri: String
@@ -87,6 +106,19 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var mtu: Int
     public var blockAds: Bool
     public var routingMode: RoutingMode
+    // Anti-DPI Firewall Fragment & Spoof SNI (Magic V2Ray style, Xray v26 finalmask)
+    public var autoSpoofSni: Bool
+    public var enableSpoofSni: Bool
+    public var spoofSni: String
+    public var spoofMode: SpoofSniMode
+    public var verifyPeerCertByName: String
+    public var enableTlsFragment: Bool
+    public var fragmentPackets: String
+    public var fragmentLength: String
+    public var fragmentInterval: String
+    public var fragmentMaxSplit: String
+    public var blockedDomains: String
+    public var autoRefreshSubsOnLaunch: Bool
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -102,7 +134,19 @@ public struct ProxyConfigModel: Codable, Equatable {
         bypassDomains: String = "captive.apple.com, *.local",
         mtu: Int = 1500,
         blockAds: Bool = true,
-        routingMode: RoutingMode = .global
+        routingMode: RoutingMode = .global,
+        autoSpoofSni: Bool = false,
+        enableSpoofSni: Bool = false,
+        spoofSni: String = "",
+        spoofMode: SpoofSniMode = .tlsRecordSplit,
+        verifyPeerCertByName: String = "",
+        enableTlsFragment: Bool = false,
+        fragmentPackets: String = "tlshello",
+        fragmentLength: String = "50-100",
+        fragmentInterval: String = "10-20",
+        fragmentMaxSplit: String = "",
+        blockedDomains: String = "",
+        autoRefreshSubsOnLaunch: Bool = true
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -118,14 +162,29 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.mtu = mtu
         self.blockAds = blockAds
         self.routingMode = routingMode
+        self.autoSpoofSni = autoSpoofSni
+        self.enableSpoofSni = enableSpoofSni
+        self.spoofSni = spoofSni
+        self.spoofMode = spoofMode
+        self.verifyPeerCertByName = verifyPeerCertByName
+        self.enableTlsFragment = enableTlsFragment
+        self.fragmentPackets = fragmentPackets
+        self.fragmentLength = fragmentLength
+        self.fragmentInterval = fragmentInterval
+        self.fragmentMaxSplit = fragmentMaxSplit
+        self.blockedDomains = blockedDomains
+        self.autoRefreshSubsOnLaunch = autoRefreshSubsOnLaunch
     }
 
     private enum CodingKeys: String, CodingKey {
         case protocolType, rawUri, host, port, username, password, dnsServer
         case enableUdp, bypassLan, onDemandKeepAlive, bypassDomains, mtu, blockAds, routingMode
+        case autoSpoofSni, enableSpoofSni, spoofSni, spoofMode, verifyPeerCertByName
+        case enableTlsFragment, fragmentPackets, fragmentLength, fragmentInterval, fragmentMaxSplit
+        case blockedDomains, autoRefreshSubsOnLaunch
     }
 
-    /// Backward-compatible decoder so v4.1/v5.0 saved profiles upgrade seamlessly to v5.1
+    /// Backward-compatible decoder so v4.1/v5.0/v5.1 saved profiles upgrade seamlessly to v5.2
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
@@ -142,14 +201,38 @@ public struct ProxyConfigModel: Codable, Equatable {
         mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? 1500
         blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? true
         routingMode = try c.decodeIfPresent(RoutingMode.self, forKey: .routingMode) ?? .global
+        autoSpoofSni = try c.decodeIfPresent(Bool.self, forKey: .autoSpoofSni) ?? false
+        let legacySpoof = try c.decodeIfPresent(String.self, forKey: .spoofSni) ?? ""
+        spoofSni = legacySpoof
+        enableSpoofSni = try c.decodeIfPresent(Bool.self, forKey: .enableSpoofSni) ?? (!legacySpoof.isEmpty)
+        spoofMode = try c.decodeIfPresent(SpoofSniMode.self, forKey: .spoofMode) ?? .tlsRecordSplit
+        verifyPeerCertByName = try c.decodeIfPresent(String.self, forKey: .verifyPeerCertByName) ?? ""
+        enableTlsFragment = try c.decodeIfPresent(Bool.self, forKey: .enableTlsFragment) ?? false
+        fragmentPackets = try c.decodeIfPresent(String.self, forKey: .fragmentPackets) ?? "tlshello"
+        fragmentLength = try c.decodeIfPresent(String.self, forKey: .fragmentLength) ?? "50-100"
+        fragmentInterval = try c.decodeIfPresent(String.self, forKey: .fragmentInterval) ?? "10-20"
+        fragmentMaxSplit = try c.decodeIfPresent(String.self, forKey: .fragmentMaxSplit) ?? ""
+        blockedDomains = try c.decodeIfPresent(String.self, forKey: .blockedDomains) ?? ""
+        autoRefreshSubsOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .autoRefreshSubsOnLaunch) ?? true
     }
 
-    /// Checks if routing/tunnel rules differ between two configs (used to prompt 1-tap reconnect)
+    /// Checks if routing/tunnel/DPI/SNI rules differ between two configs (used to prompt 1-tap reconnect)
     public func hasRoutingDiff(from other: ProxyConfigModel) -> Bool {
         return routingMode != other.routingMode ||
             enableUdp != other.enableUdp ||
             bypassLan != other.bypassLan ||
             blockAds != other.blockAds ||
+            autoSpoofSni != other.autoSpoofSni ||
+            enableSpoofSni != other.enableSpoofSni ||
+            spoofSni.trimmingCharacters(in: .whitespaces) != other.spoofSni.trimmingCharacters(in: .whitespaces) ||
+            spoofMode != other.spoofMode ||
+            verifyPeerCertByName.trimmingCharacters(in: .whitespaces) != other.verifyPeerCertByName.trimmingCharacters(in: .whitespaces) ||
+            enableTlsFragment != other.enableTlsFragment ||
+            fragmentPackets != other.fragmentPackets ||
+            fragmentLength.trimmingCharacters(in: .whitespaces) != other.fragmentLength.trimmingCharacters(in: .whitespaces) ||
+            fragmentInterval.trimmingCharacters(in: .whitespaces) != other.fragmentInterval.trimmingCharacters(in: .whitespaces) ||
+            fragmentMaxSplit.trimmingCharacters(in: .whitespaces) != other.fragmentMaxSplit.trimmingCharacters(in: .whitespaces) ||
+            blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) != other.blockedDomains.trimmingCharacters(in: .whitespacesAndNewlines) ||
             dnsServer.trimmingCharacters(in: .whitespaces) != other.dnsServer.trimmingCharacters(in: .whitespaces) ||
             mtu != other.mtu ||
             bypassDomains.trimmingCharacters(in: .whitespaces) != other.bypassDomains.trimmingCharacters(in: .whitespaces)
@@ -175,29 +258,106 @@ public struct ProxyConfigModel: Codable, Equatable {
     }
 }
 
+public enum CountryFlagDetector {
+    private static let tokenFlags: [(code: String, flag: String)] = [
+        ("vn", "🇻🇳"), ("sg", "🇸🇬"), ("jp", "🇯🇵"), ("hk", "🇭🇰"),
+        ("tw", "🇹🇼"), ("kr", "🇰🇷"), ("us", "🇺🇸"), ("usa", "🇺🇸"),
+        ("de", "🇩🇪"), ("uk", "🇬🇧"), ("gb", "🇬🇧"), ("fr", "🇫🇷"),
+        ("nl", "🇳🇱"), ("au", "🇦🇺"), ("in", "🇮🇳"), ("ca", "🇨🇦"),
+        ("th", "🇹🇭"), ("id", "🇮🇩"), ("my", "🇲🇾"), ("ph", "🇵🇭"),
+        ("ru", "🇷🇺"), ("tr", "🇹🇷"), ("br", "🇧🇷")
+    ]
+
+    private static let keywordFlags: [(keyword: String, flag: String)] = [
+        ("vietnam", "🇻🇳"), ("việt", "🇻🇳"), ("viettel", "🇻🇳"), ("vnpt", "🇻🇳"), ("fpt", "🇻🇳"),
+        ("hanoi", "🇻🇳"), ("hà nội", "🇻🇳"), ("saigon", "🇻🇳"), ("hcm", "🇻🇳"),
+        ("singapore", "🇸🇬"),
+        ("japan", "🇯🇵"), ("nhật", "🇯🇵"), ("tokyo", "🇯🇵"), ("osaka", "🇯🇵"),
+        ("hongkong", "🇭🇰"), ("hong kong", "🇭🇰"), ("hồng kông", "🇭🇰"),
+        ("taiwan", "🇹🇼"), ("đài loan", "🇹🇼"), ("taipei", "🇹🇼"),
+        ("korea", "🇰🇷"), ("hàn", "🇰🇷"), ("seoul", "🇰🇷"),
+        ("america", "🇺🇸"), ("mỹ", "🇺🇸"), ("los angeles", "🇺🇸"), ("seattle", "🇺🇸"),
+        ("dallas", "🇺🇸"), ("new york", "🇺🇸"), ("sanjose", "🇺🇸"), ("san jose", "🇺🇸"), ("silicon", "🇺🇸"),
+        ("germany", "🇩🇪"), ("đức", "🇩🇪"), ("frankfurt", "🇩🇪"),
+        ("london", "🇬🇧"), ("anh", "🇬🇧"),
+        ("france", "🇫🇷"), ("pháp", "🇫🇷"), ("paris", "🇫🇷"),
+        ("netherlands", "🇳🇱"), ("amsterdam", "🇳🇱"),
+        ("australia", "🇦🇺"), ("sydney", "🇦🇺"),
+        ("india", "🇮🇳"), ("mumbai", "🇮🇳"),
+        ("canada", "🇨🇦"), ("toronto", "🇨🇦"),
+        ("thailand", "🇹🇭"), ("bangkok", "🇹🇭"),
+        ("indonesia", "🇮🇩"), ("jakarta", "🇮🇩"),
+        ("malaysia", "🇲🇾"), ("kuala", "🇲🇾"),
+        ("philippines", "🇵🇭"), ("manila", "🇵🇭"),
+        ("russia", "🇷🇺"), ("moscow", "🇷🇺"),
+        ("turkey", "🇹🇷"), ("istanbul", "🇹🇷"),
+        ("brazil", "🇧🇷")
+    ]
+
+    public static func decorate(name: String, host: String, proto: ProxyProtocol) -> String {
+        // Already contains a country flag regional indicator or phone icon -> keep untouched
+        for scalar in name.unicodeScalars {
+            if (0x1F1E6...0x1F1FF).contains(scalar.value) || scalar.value == 0x1F4F1 || scalar.value == 0x1F310 {
+                return name
+            }
+        }
+        let lowerName = name.lowercased()
+        let lowerHost = host.lowercased()
+
+        if !proto.usesXrayCore && (lowerName.contains("proxyan") || lowerName.contains("android") || lowerHost.hasPrefix("192.168.") || lowerHost.hasPrefix("10.") || lowerHost.hasPrefix("172.")) {
+            return "📱 \(name)"
+        }
+
+        for item in keywordFlags {
+            if lowerName.contains(item.keyword) || lowerHost.contains(item.keyword) {
+                return "\(item.flag) \(name)"
+            }
+        }
+
+        let tokens = Set(
+            (lowerName + " " + lowerHost)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+        )
+        for item in tokenFlags {
+            if tokens.contains(item.code) {
+                return "\(item.flag) \(name)"
+            }
+        }
+        return "🌐 \(name)"
+    }
+}
+
 public struct SavedProxyProfile: Codable, Identifiable, Equatable {
     public var id: UUID
     public var name: String
     public var config: ProxyConfigModel
     public var subscriptionId: UUID?
     public var groupName: String?
+    public var isPinned: Bool
+
+    public var displayFlagAndName: String {
+        CountryFlagDetector.decorate(name: name, host: config.host, proto: config.protocolType)
+    }
 
     public init(
         id: UUID = UUID(),
         name: String,
         config: ProxyConfigModel,
         subscriptionId: UUID? = nil,
-        groupName: String? = nil
+        groupName: String? = nil,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.name = name
         self.config = config
         self.subscriptionId = subscriptionId
         self.groupName = groupName
+        self.isPinned = isPinned
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, config, subscriptionId, groupName
+        case id, name, config, subscriptionId, groupName, isPinned
     }
 
     public init(from decoder: Decoder) throws {
@@ -207,6 +367,7 @@ public struct SavedProxyProfile: Codable, Identifiable, Equatable {
         config = try c.decodeIfPresent(ProxyConfigModel.self, forKey: .config) ?? ProxyConfigModel()
         subscriptionId = try c.decodeIfPresent(UUID.self, forKey: .subscriptionId)
         groupName = try c.decodeIfPresent(String.self, forKey: .groupName)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }
 
@@ -246,6 +407,28 @@ public struct SubscriptionGroup: Codable, Identifiable, Equatable {
         self.updatedAtEpoch = updatedAtEpoch
         self.quota = quota
         self.nodeCount = nodeCount
+    }
+}
+
+public struct ProxyanBackupPayload: Codable {
+    public let version: String
+    public let exportedAtEpoch: TimeInterval
+    public let config: ProxyConfigModel
+    public let profiles: [SavedProxyProfile]
+    public let subscriptionGroups: [SubscriptionGroup]
+
+    public init(
+        version: String = "5.2",
+        exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
+        config: ProxyConfigModel,
+        profiles: [SavedProxyProfile],
+        subscriptionGroups: [SubscriptionGroup]
+    ) {
+        self.version = version
+        self.exportedAtEpoch = exportedAtEpoch
+        self.config = config
+        self.profiles = profiles
+        self.subscriptionGroups = subscriptionGroups
     }
 }
 
@@ -330,7 +513,6 @@ public enum ClashYamlParser {
                 continue
             }
 
-            // Continue accumulating multi-line flow item `- { ... }`
             if flowBraceDepth > 0 {
                 flowAccumulator += " " + trimmed
                 flowBraceDepth += braceDelta(in: trimmed)
@@ -342,7 +524,6 @@ public enum ClashYamlParser {
                 continue
             }
 
-            // Detect exit from `proxies:` section into another top-level YAML key (e.g. `proxy-groups:`, `rules:`)
             if indent == 0 && !trimmed.hasPrefix("-") {
                 flushCurrentBlock()
                 break
@@ -352,7 +533,6 @@ public enum ClashYamlParser {
                 break
             }
 
-            // New list entry `- ...`
             if trimmed == "-" || trimmed.hasPrefix("- ") || trimmed.hasPrefix("-{") {
                 if listDashIndent == nil || indent <= (listDashIndent ?? 0) {
                     listDashIndent = indent
@@ -400,22 +580,14 @@ public enum ClashYamlParser {
         return profiles
     }
 
-    // MARK: - Low-level YAML Subset Helpers
-
     private static func braceDelta(in s: String) -> Int {
         var depth = 0
         var inSingle = false
         var inDouble = false
         var prevEscape = false
         for ch in s {
-            if prevEscape {
-                prevEscape = false
-                continue
-            }
-            if ch == "\\" && inDouble {
-                prevEscape = true
-                continue
-            }
+            if prevEscape { prevEscape = false; continue }
+            if ch == "\\" && inDouble { prevEscape = true; continue }
             if ch == "'" && !inDouble { inSingle.toggle(); continue }
             if ch == "\"" && !inSingle { inDouble.toggle(); continue }
             if !inSingle && !inDouble {
@@ -468,7 +640,6 @@ public enum ClashYamlParser {
                 result[key] = parseScalarOrFlowValue(valPart)
                 idx += 1
             } else {
-                // Collect nested indented children
                 var children: [(indent: Int, text: String)] = []
                 var nextIdx = idx + 1
                 while nextIdx < lines.count && lines[nextIdx].indent > cur.indent {
@@ -614,8 +785,6 @@ public enum ClashYamlParser {
         return t
     }
 
-    // MARK: - Clash Dict -> Share URI / ProxyConfigModel Converter
-
     private static func convertProxyDict(_ dict: [String: Any]) -> (name: String, config: ProxyConfigModel)? {
         func str(_ key: String, in map: [String: Any] = dict) -> String? {
             if let s = map[key] as? String {
@@ -723,7 +892,6 @@ public enum ClashYamlParser {
                 ("pbk", realityPubKey),
                 ("sid", realityShortId),
                 ("alpn", alpn.isEmpty ? nil : alpn.joined(separator: ",")),
-                ("allowInsecure", insecure ? "1" : nil),
                 ("path", tPath),
                 ("host", tHost),
                 ("serviceName", grpcService)
@@ -738,7 +906,7 @@ public enum ClashYamlParser {
             let netType = (network == "http") ? "h2" : network
             let tPath = wsPath ?? grpcService ?? h2Path ?? ""
             let tHost = wsHost ?? h2Host ?? ""
-            var vmessObj: [String: Any] = [
+            let vmessObj: [String: Any] = [
                 "v": "2",
                 "ps": name,
                 "add": host,
@@ -755,9 +923,6 @@ public enum ClashYamlParser {
                 "alpn": alpn.joined(separator: ","),
                 "fp": fp ?? ""
             ]
-            if insecure {
-                vmessObj["allowInsecure"] = 1
-            }
             guard let jsonData = try? JSONSerialization.data(withJSONObject: vmessObj) else { return nil }
             let uri = "vmess://\(jsonData.base64EncodedString())"
             return (name, ProxyConfigModel(protocolType: .vmess, rawUri: uri, host: host, port: port))
@@ -776,7 +941,6 @@ public enum ClashYamlParser {
                 ("pbk", realityPubKey),
                 ("sid", realityShortId),
                 ("alpn", alpn.isEmpty ? nil : alpn.joined(separator: ",")),
-                ("allowInsecure", insecure ? "1" : nil),
                 ("path", tPath),
                 ("host", tHost),
                 ("serviceName", grpcService)
@@ -948,6 +1112,16 @@ public enum NetworkDiagnostics {
         resolveIPAddresses(for: host).ipv4
     }
 
+    public static func isRawIPAddress(_ host: String) -> Bool {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !clean.isEmpty else { return false }
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        return clean.withCString { inet_pton(AF_INET, $0, &v4) == 1 } ||
+            clean.withCString { inet_pton(AF_INET6, $0, &v6) == 1 }
+    }
+
     private static func ipv4String(fromHostOrder val: UInt32) -> String {
         let b1 = (val >> 24) & 0xFF
         let b2 = (val >> 16) & 0xFF
@@ -956,7 +1130,6 @@ public enum NetworkDiagnostics {
         return "\(b1).\(b2).\(b3).\(b4)"
     }
 
-    /// Detects if a pasted http(s) URL is likely a subscription URL rather than a proxy URI.
     public static func isLikelySubscriptionURL(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -975,9 +1148,6 @@ public enum NetworkDiagnostics {
         return lower.hasPrefix("https://") && !path.isEmpty
     }
 
-    /// Parses ANY Shadowrocket / v2RayTun / Happ URI:
-    /// `vmess://`, `vless://`, `trojan://`, `ss://`, `hy2://`, `hysteria2://`, `wg://`, `wireguard://`,
-    /// `socks5://`, `socks://`, `http://`, `https://`, or `ip:port`.
     public static func parseAnyProxyUri(_ raw: String) -> (name: String?, config: ProxyConfigModel)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -987,7 +1157,6 @@ public enum NetworkDiagnostics {
             h.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         }
 
-        // 1. VMess (base64 JSON or URI-style)
         if lower.hasPrefix("vmess://") {
             let b64Part = String(trimmed.dropFirst("vmess://".count))
             if let decodedData = decodeBase64Flexible(b64Part),
@@ -1013,7 +1182,6 @@ public enum NetworkDiagnostics {
             return nil
         }
 
-        // 2. VLESS
         if lower.hasPrefix("vless://") {
             guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
             let port = comp.port ?? 443
@@ -1023,7 +1191,6 @@ public enum NetworkDiagnostics {
             return (label, cfg)
         }
 
-        // 3. Trojan
         if lower.hasPrefix("trojan://") {
             guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
             let port = comp.port ?? 443
@@ -1033,7 +1200,6 @@ public enum NetworkDiagnostics {
             return (label, cfg)
         }
 
-        // 4. Hysteria2 / WireGuard (native Xray-core v26 outbounds via LibXray)
         if lower.hasPrefix("hysteria2://") || lower.hasPrefix("hy2://") {
             guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
             let port = comp.port ?? 443
@@ -1053,7 +1219,6 @@ public enum NetworkDiagnostics {
             return (label, cfg)
         }
 
-        // 5. Shadowsocks (SIP002 or legacy base64)
         if lower.hasPrefix("ss://") {
             let bodyAndFrag = String(trimmed.dropFirst("ss://".count))
             let parts = bodyAndFrag.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -1077,7 +1242,6 @@ public enum NetworkDiagnostics {
             return nil
         }
 
-        // 6. SOCKS5 / HTTP / plain ip:port
         let withScheme = trimmed.contains("://") ? trimmed : "socks5://\(trimmed)"
         guard let comp = URLComponents(string: withScheme), let host = comp.host, !host.isEmpty else {
             return nil
@@ -1156,38 +1320,6 @@ public enum SharedStore {
         ioLock.unlock()
     }
 
-    public static var savedSubUrl: String {
-        get {
-            ioLock.lock()
-            defer { ioLock.unlock() }
-            return sharedDefaults.string(forKey: keySubUrl) ?? ""
-        }
-        set {
-            ioLock.lock()
-            sharedDefaults.set(newValue, forKey: keySubUrl)
-            ioLock.unlock()
-        }
-    }
-
-    public static var savedSubQuota: SubscriptionQuota? {
-        get {
-            ioLock.lock()
-            defer { ioLock.unlock() }
-            guard let data = sharedDefaults.data(forKey: keySubQuota) else { return nil }
-            return try? JSONDecoder().decode(SubscriptionQuota.self, from: data)
-        }
-        set {
-            ioLock.lock()
-            if let val = newValue, let data = try? JSONEncoder().encode(val) {
-                sharedDefaults.set(data, forKey: keySubQuota)
-            } else {
-                sharedDefaults.removeObject(forKey: keySubQuota)
-            }
-            ioLock.unlock()
-        }
-    }
-
-    /// Loads saved subscription groups, seamlessly migrating any single `savedSubUrl` from v4.1/v5.0.
     public static func loadSubscriptionGroups() -> [SubscriptionGroup] {
         ioLock.lock()
         if let data = sharedDefaults.data(forKey: keySubGroups),
@@ -1254,6 +1386,38 @@ public enum SharedStore {
         ioLock.lock()
         sharedDefaults.set(data, forKey: keyProfiles)
         ioLock.unlock()
+    }
+
+    public static func exportBackupData(
+        config: ProxyConfigModel,
+        profiles: [SavedProxyProfile],
+        subscriptionGroups: [SubscriptionGroup]
+    ) -> Data? {
+        let payload = ProxyanBackupPayload(
+            config: config,
+            profiles: profiles,
+            subscriptionGroups: subscriptionGroups
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(payload)
+    }
+
+    public static func importBackupData(_ data: Data) throws -> ProxyanBackupPayload {
+        let payload = try JSONDecoder().decode(ProxyanBackupPayload.self, from: data)
+        guard !payload.profiles.isEmpty || !payload.subscriptionGroups.isEmpty else {
+            throw NSError(
+                domain: "com.proxyan.client",
+                code: 30,
+                userInfo: [NSLocalizedDescriptionKey: "File sao lưu không chứa máy chủ hoặc gói Sub nào"]
+            )
+        }
+        saveConfig(payload.config)
+        if !payload.profiles.isEmpty {
+            saveProfiles(payload.profiles)
+        }
+        saveSubscriptionGroups(payload.subscriptionGroups)
+        return payload
     }
 
     public static var lifetimeUp: UInt64 {

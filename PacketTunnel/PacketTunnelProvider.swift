@@ -71,8 +71,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let finalDns = dnsList.isEmpty ? ["1.1.1.1", "8.8.8.8"] : dnsList
 
         let bypassList = cfg.bypassDomains
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let blockedList = cfg.blockedDomains
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
         // 1. Pre-resolve server IPs (IPv4 + IPv6) BEFORE bringing up TUN so outbound proxy traffic never loops.
@@ -101,9 +106,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 dnsServers: finalDns,
                 bypassLan: cfg.bypassLan,
                 bypassDomains: bypassList,
+                blockedDomains: blockedList,
                 enableUdp: cfg.enableUdp,
                 blockAds: cfg.blockAds,
                 routingMode: cfg.routingMode,
+                autoSpoofSni: cfg.autoSpoofSni,
+                enableSpoofSni: cfg.enableSpoofSni,
+                spoofSni: cfg.spoofSni,
+                spoofMode: cfg.spoofMode,
+                verifyPeerCertByName: cfg.verifyPeerCertByName,
+                enableTlsFragment: cfg.enableTlsFragment,
+                fragmentPackets: cfg.fragmentPackets,
+                fragmentLength: cfg.fragmentLength,
+                fragmentInterval: cfg.fragmentInterval,
+                fragmentMaxSplit: cfg.fragmentMaxSplit,
                 bootstrapHost: host,
                 bootstrapIPs: bootstrapIPs,
                 isIPv6OnlyServer: isIPv6OnlyServer
@@ -260,7 +276,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 self.startTrafficFlushTimer()
                 let modeLabel = cfg.routingMode == .bypassVN ? "BypassVN" : "Global"
-                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
+                let sniTag: String = {
+                    if cfg.enableSpoofSni && !cfg.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                        return " +Spoof:\(XrayBridge.cleanDomainInput(cfg.spoofSni))"
+                    }
+                    return cfg.autoSpoofSni ? " +AutoSpoof" : ""
+                }()
+                let fragTag = cfg.enableTlsFragment ? " +Frag(\(cfg.fragmentPackets))" : ""
+                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) [\(modeLabel)\(sniTag)\(fragTag)] → \(host):\(cfg.port) (v4:\(resolved.ipv4.count), v6:\(resolved.ipv6.count))")
             } else {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }

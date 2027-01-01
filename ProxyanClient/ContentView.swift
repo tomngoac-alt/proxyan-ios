@@ -1,5 +1,7 @@
 import NetworkExtension
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Theme & Helpers
 
@@ -49,12 +51,25 @@ private func mergingUserRules(into target: ProxyConfigModel, from current: Proxy
     next.onDemandKeepAlive = current.onDemandKeepAlive
     next.blockAds = current.blockAds
     next.routingMode = current.routingMode
+    next.autoSpoofSni = current.autoSpoofSni
+    next.enableSpoofSni = current.enableSpoofSni
+    next.spoofSni = current.spoofSni
+    next.spoofMode = current.spoofMode
+    next.verifyPeerCertByName = current.verifyPeerCertByName
+    next.enableTlsFragment = current.enableTlsFragment
+    next.fragmentPackets = current.fragmentPackets
+    next.fragmentLength = current.fragmentLength
+    next.fragmentInterval = current.fragmentInterval
+    next.fragmentMaxSplit = current.fragmentMaxSplit
+    next.blockedDomains = current.blockedDomains
+    next.autoRefreshSubsOnLaunch = current.autoRefreshSubsOnLaunch
     return next
 }
 
 private enum ContentAlert: Identifiable {
     case resetTraffic
     case deleteProfile(SavedProxyProfile)
+    case cleanDeadNodes(Int)
 
     var id: String {
         switch self {
@@ -62,6 +77,8 @@ private enum ContentAlert: Identifiable {
             return "reset_traffic"
         case .deleteProfile(let p):
             return "del_profile_\(p.id.uuidString)"
+        case .cleanDeadNodes(let n):
+            return "clean_dead_\(n)"
         }
     }
 }
@@ -70,6 +87,35 @@ private enum ServerGroupFilter: Equatable {
     case all
     case manual
     case sub(UUID)
+}
+
+// MARK: - JSON Backup File Picker (iOS 14+ / 15+)
+
+private struct BackupDocumentPicker: UIViewControllerRepresentable {
+    var onPickData: (Data) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPickData: onPickData)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data], asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPickData: (Data) -> Void
+        init(onPickData: @escaping (Data) -> Void) { self.onPickData = onPickData }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let url = urls.first, let data = try? Data(contentsOf: url) else { return }
+            onPickData(data)
+        }
+    }
 }
 
 // MARK: - Root ContentView (only low-frequency VPNManager state observed here)
@@ -97,6 +143,7 @@ struct ContentView: View {
 
     @State private var showQRScanner = false
     @State private var qrShareProfile: SavedProxyProfile? = nil
+    @State private var showBackupPicker = false
 
     @State private var showSubSheet = false
     @State private var subNameInput: String = ""
@@ -104,9 +151,22 @@ struct ContentView: View {
     @State private var subError: String? = nil
     @State private var isImportingSub = false
     @State private var refreshingSubId: UUID? = nil
+    @State private var didCheckStaleSubsOnLaunch = false
 
     @State private var activeAlert: ContentAlert? = nil
     @State private var xrayVersionText: String = "Xray-core v26"
+
+    private var deadUnpinnedIds: Set<UUID> {
+        var ids = Set<UUID>()
+        for item in profiles {
+            if !item.isPinned,
+               item.config.protocolType.usesXrayCore,
+               vpn.profilePings[item.id] == -1 {
+                ids.insert(item.id)
+            }
+        }
+        return ids
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -117,10 +177,18 @@ struct ContentView: View {
                 profiles: $profiles,
                 subGroups: subGroups,
                 isRefreshingSub: isImportingSub,
+                deadNodeCount: deadUnpinnedIds.count,
                 onAdd: { openEditor(for: nil) },
                 onSelect: { item in selectProfile(item) },
+                onTogglePin: { item in togglePinProfile(item.id) },
                 onEdit: { item in openEditor(for: item) },
                 onDelete: { item in activeAlert = .deleteProfile(item) },
+                onCleanDeadNodes: {
+                    let count = deadUnpinnedIds.count
+                    if count > 0 {
+                        activeAlert = .cleanDeadNodes(count)
+                    }
+                },
                 onCopyLink: { item in
                     UIPasteboard.general.string = item.config.toShareLink(name: item.name)
                     vpn.infoBanner = "✓ Đã copy link cấu hình \(item.name)"
@@ -141,7 +209,7 @@ struct ContentView: View {
                     if let grp = subGroups.first(where: { $0.id == groupId }) {
                         refreshSubscriptionGroup(grp)
                     } else {
-                        refreshAllSubscriptions()
+                        refreshAllSubscriptions(onlyStale: false)
                     }
                 }
             )
@@ -156,7 +224,7 @@ struct ContentView: View {
                 vpn: vpn,
                 onApplyNow: {
                     vpn.switchAndReconnect(config: config)
-                    vpn.infoBanner = "↻ Đang kết nối lại để áp dụng Quy tắc mới..."
+                    vpn.infoBanner = "↻ Đang kết nối lại để áp dụng cấu hình mới..."
                 }
             )
             .tabItem {
@@ -171,6 +239,10 @@ struct ContentView: View {
                 config: $config,
                 subGroups: subGroups,
                 xrayVersionText: xrayVersionText,
+                onExportBackupFile: exportBackupToFile,
+                onImportBackupFile: { showBackupPicker = true },
+                onCopyBackupClipboard: copyBackupToClipboard,
+                onPasteBackupClipboard: restoreBackupFromClipboard,
                 onResetLifetime: { activeAlert = .resetTraffic },
                 onResetConnections: { vpn.resetConnections() }
             )
@@ -184,12 +256,25 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             vpn.setForeground(phase == .active)
         }
+        .onOpenURL { url in
+            handleIncomingURL(url)
+        }
         .onAppear {
             updater.checkForUpdates(silent: true)
             DispatchQueue.global(qos: .utility).async {
                 let ver = XrayBridge.xrayVersion()
                 DispatchQueue.main.async {
                     xrayVersionText = ver
+                }
+            }
+            if !didCheckStaleSubsOnLaunch {
+                didCheckStaleSubsOnLaunch = true
+                if config.autoRefreshSubsOnLaunch && !subGroups.isEmpty {
+                    let now = Date().timeIntervalSince1970
+                    let hasStale = subGroups.contains { (now - $0.updatedAtEpoch) > 12 * 3600 }
+                    if hasStale {
+                        refreshAllSubscriptions(onlyStale: true)
+                    }
                 }
             }
         }
@@ -230,6 +315,11 @@ struct ContentView: View {
                 qrShareProfile = nil
             }
         }
+        .sheet(isPresented: $showBackupPicker) {
+            BackupDocumentPicker { data in
+                restoreBackup(from: data, sourceLabel: "Tệp")
+            }
+        }
         .sheet(isPresented: $showSubSheet) {
             SubscriptionModal(
                 subGroups: subGroups,
@@ -241,7 +331,7 @@ struct ContentView: View {
                 onClose: { showSubSheet = false },
                 onAddNew: addNewSubscription,
                 onRefreshOne: { grp in refreshSubscriptionGroup(grp) },
-                onRefreshAll: refreshAllSubscriptions,
+                onRefreshAll: { refreshAllSubscriptions(onlyStale: false) },
                 onDeleteGroup: { grp in deleteSubscriptionGroup(grp) }
             )
         }
@@ -265,11 +355,163 @@ struct ContentView: View {
                     },
                     secondaryButton: .cancel(Text("Hủy"))
                 )
+            case .cleanDeadNodes(let count):
+                return Alert(
+                    title: Text("Dọn sạch \(count) máy chủ lỗi?"),
+                    message: Text("Các máy chủ vừa đo Ping báo Lỗi sẽ bị xóa. Máy chủ đã ghim ⭐ và Proxyan Android được giữ nguyên an toàn."),
+                    primaryButton: .destructive(Text("Xóa \(count) node lỗi")) {
+                        performCleanDeadNodes()
+                    },
+                    secondaryButton: .cancel(Text("Hủy"))
+                )
             }
         }
     }
 
-    // MARK: - Actions
+    // MARK: - iOS Shortcuts & URL Scheme (`proxyan://...`)
+
+    private func handleIncomingURL(_ url: URL) {
+        if url.isFileURL {
+            if let data = try? Data(contentsOf: url) {
+                restoreBackup(from: data, sourceLabel: "Tệp mở trực tiếp")
+            }
+            return
+        }
+        guard url.scheme?.lowercased() == "proxyan" else { return }
+        let action = (url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))).lowercased()
+        let comp = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let queryMap: [String: String] = Dictionary(
+            uniqueKeysWithValues: (comp?.queryItems ?? []).compactMap { item in
+                guard let v = item.value else { return nil }
+                return (item.name.lowercased(), v)
+            }
+        )
+
+        selectedTab = 0
+        switch action {
+        case "connect", "start":
+            if queryMap["best"] == "1" || queryMap["best"] == "true" {
+                autoSelectFastest(from: profiles)
+            } else {
+                vpn.connect(config: config)
+                vpn.infoBanner = "⚡ Phím tắt: Đang kết nối VPN..."
+            }
+        case "fast", "best":
+            autoSelectFastest(from: profiles)
+        case "disconnect", "stop":
+            vpn.disconnect()
+            vpn.infoBanner = "⚡ Phím tắt: Đã ngắt kết nối VPN"
+        case "toggle":
+            vpn.toggle(config: config)
+        case "mode":
+            if let t = queryMap["type"]?.lowercased() {
+                config.routingMode = (t == "vn" || t == "bypass" || t == "bypass_vn") ? .bypassVN : .global
+                SharedStore.saveConfig(config)
+                if vpn.status == .connected || vpn.status == .connecting {
+                    vpn.switchAndReconnect(config: config)
+                }
+                vpn.infoBanner = "⚡ Đã chuyển chế độ: \(config.routingMode.shortLabel)"
+            }
+        case "import", "add":
+            if let target = queryMap["url"], !target.isEmpty {
+                handleScannedOrPastedText(target, source: "URL Scheme")
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Backup & Restore Actions
+
+    private func exportBackupToFile() {
+        guard let data = SharedStore.exportBackupData(
+            config: config,
+            profiles: profiles,
+            subscriptionGroups: subGroups
+        ) else {
+            vpn.errorMessage = "Không thể tạo dữ liệu sao lưu."
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmm"
+        let fileName = "Proxyan-Backup-\(formatter.string(from: Date())).json"
+        let tmpUrl = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
+        do {
+            try data.write(to: tmpUrl, options: .atomic)
+            QRCodeHelper.shareItems([tmpUrl])
+        } catch {
+            vpn.errorMessage = "Lỗi ghi tệp sao lưu: \(error.localizedDescription)"
+        }
+    }
+
+    private func copyBackupToClipboard() {
+        guard let data = SharedStore.exportBackupData(
+            config: config,
+            profiles: profiles,
+            subscriptionGroups: subGroups
+        ), let jsonStr = String(data: data, encoding: .utf8) else {
+            vpn.errorMessage = "Không thể tạo JSON sao lưu."
+            return
+        }
+        UIPasteboard.general.string = jsonStr
+        vpn.infoBanner = "✓ Đã copy bản sao lưu (\(profiles.count) máy chủ, \(subGroups.count) Sub) vào Clipboard"
+    }
+
+    private func restoreBackupFromClipboard() {
+        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let data = raw.data(using: .utf8), !data.isEmpty else {
+            vpn.errorMessage = "Clipboard trống hoặc không có JSON sao lưu."
+            return
+        }
+        restoreBackup(from: data, sourceLabel: "Clipboard")
+    }
+
+    private func restoreBackup(from data: Data, sourceLabel: String) {
+        do {
+            let payload = try SharedStore.importBackupData(data)
+            config = payload.config
+            if !payload.profiles.isEmpty {
+                profiles = payload.profiles
+            }
+            subGroups = payload.subscriptionGroups
+            vpn.profilePings = [:]
+            vpn.errorMessage = nil
+            vpn.infoBanner = "✓ Đã khôi phục \(profiles.count) máy chủ & \(subGroups.count) gói Sub từ \(sourceLabel)"
+            if vpn.status == .connected {
+                vpn.switchAndReconnect(config: config)
+            }
+        } catch {
+            vpn.errorMessage = "File sao lưu không hợp lệ: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Server & Routing Actions
+
+    private func togglePinProfile(_ id: UUID) {
+        guard let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[idx].isPinned.toggle()
+        let pinnedNow = profiles[idx].isPinned
+        let name = profiles[idx].name
+        SharedStore.saveProfiles(profiles)
+        vpn.infoBanner = pinnedNow ? "⭐ Đã ghim \(name) lên đầu danh sách" : "Đã bỏ ghim \(name)"
+    }
+
+    private func performCleanDeadNodes() {
+        let toRemove = deadUnpinnedIds
+        guard !toRemove.isEmpty else { return }
+        var remaining = profiles.filter { !toRemove.contains($0.id) }
+        if remaining.isEmpty, let first = profiles.first {
+            remaining = [first]
+        }
+        let removedCount = profiles.count - remaining.count
+        profiles = remaining
+        for id in toRemove {
+            vpn.profilePings.removeValue(forKey: id)
+        }
+        SharedStore.saveProfiles(profiles)
+        recountSubGroupNodes()
+        vpn.infoBanner = "🧹 Đã dọn sạch \(removedCount) máy chủ không phản hồi"
+    }
 
     private func toggleRoutingModeQuick() {
         config.routingMode = (config.routingMode == .global) ? .bypassVN : .global
@@ -388,7 +630,8 @@ struct ContentView: View {
                 name: finalName,
                 config: newCfg,
                 subscriptionId: old.subscriptionId,
-                groupName: old.groupName
+                groupName: old.groupName,
+                isPinned: old.isPinned
             )
             profiles[idx] = savedProfile
         } else {
@@ -457,7 +700,15 @@ struct ContentView: View {
             return
         }
 
-        // 1. Subscription URL detection (supports both V2Ray & Clash YAML URLs)
+        // Check if user pasted a Proxyan JSON Backup directly
+        if trimmed.hasPrefix("{"),
+           trimmed.contains("\"profiles\""),
+           let data = trimmed.data(using: .utf8),
+           (try? JSONDecoder().decode(ProxyanBackupPayload.self, from: data)) != nil {
+            restoreBackup(from: data, sourceLabel: source)
+            return
+        }
+
         if NetworkDiagnostics.isLikelySubscriptionURL(trimmed) {
             subUrlInput = trimmed
             subNameInput = ""
@@ -466,7 +717,6 @@ struct ContentView: View {
             return
         }
 
-        // 2. Single/multi share links, base64 blob, OR Clash YAML `proxies:` pasted/scanned directly
         let parsedList = NetworkChecker.parseSubscriptionText(trimmed)
         guard !parsedList.isEmpty else {
             vpn.errorMessage = "Không nhận diện được cấu hình từ \(source) (hỗ trợ link VLESS/VMess/Trojan/SS/HY2/WG/SOCKS5/HTTP, Clash YAML & Sub URL)"
@@ -483,14 +733,13 @@ struct ContentView: View {
         vpn.infoBanner = "✓ Đã nhập \(parsedList.count) máy chủ từ \(source)"
     }
 
-    // MARK: - Multi-Subscription Management (Preserves 100% of manual nodes!)
+    // MARK: - Multi-Subscription Management
 
     private func addNewSubscription() {
         let cleanUrl = subUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUrl.isEmpty else { return }
         subError = nil
 
-        // Reuse existing group if user enters an already-saved URL
         let existing = subGroups.first(where: { $0.url.caseInsensitiveCompare(cleanUrl) == .orderedSame })
         let targetId = existing?.id ?? UUID()
         let preferred = subNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -555,12 +804,17 @@ struct ContentView: View {
         }
     }
 
-    private func refreshAllSubscriptions() {
+    private func refreshAllSubscriptions(onlyStale: Bool) {
         guard !isImportingSub, !subGroups.isEmpty else { return }
-        subError = nil
+        let now = Date().timeIntervalSince1970
+        let snapshot = onlyStale
+            ? subGroups.filter { (now - $0.updatedAtEpoch) > 12 * 3600 }
+            : subGroups
+        guard !snapshot.isEmpty else { return }
+
+        if !onlyStale { subError = nil }
         isImportingSub = true
 
-        let snapshot = subGroups
         let dg = DispatchGroup()
         let lock = NSLock()
         var resultsByGroup: [UUID: SubscriptionFetchOutput] = [:]
@@ -601,12 +855,16 @@ struct ContentView: View {
                     )
                 }
             }
-            if resultsByGroup.isEmpty, let err = lastErr {
-                subError = err
-                vpn.errorMessage = err
+            if resultsByGroup.isEmpty {
+                if !onlyStale, let err = lastErr {
+                    subError = err
+                    vpn.errorMessage = err
+                }
             } else {
                 vpn.infoBanner = "✓ Đã cập nhật \(totalImported) máy chủ từ \(resultsByGroup.count)/\(snapshot.count) gói Sub"
-                vpn.pingAll(profiles: profiles)
+                if !onlyStale {
+                    vpn.pingAll(profiles: profiles)
+                }
             }
         }
     }
@@ -645,13 +903,29 @@ struct ContentView: View {
         quota: SubscriptionQuota?,
         importedProfiles: [SavedProxyProfile]
     ) {
+        // Carry over `isPinned` flag if a refreshed node matches an already-pinned node in the same group
+        let previousPinnedKeys = Set(
+            profiles
+                .filter { $0.subscriptionId == groupId && $0.isPinned }
+                .map { "\($0.config.protocolType.rawValue)|\($0.config.host):\($0.config.port)|\($0.name)" }
+        )
+        let mergedImports: [SavedProxyProfile] = importedProfiles.map { item in
+            let k = "\(item.config.protocolType.rawValue)|\(item.config.host):\(item.config.port)|\(item.name)"
+            if previousPinnedKeys.contains(k) {
+                var copy = item
+                copy.isPinned = true
+                return copy
+            }
+            return item
+        }
+
         let updatedGroup = SubscriptionGroup(
             id: groupId,
             name: name,
             url: url,
             updatedAtEpoch: Date().timeIntervalSince1970,
             quota: quota,
-            nodeCount: importedProfiles.count
+            nodeCount: mergedImports.count
         )
         if let idx = subGroups.firstIndex(where: { $0.id == groupId }) {
             subGroups[idx] = updatedGroup
@@ -660,9 +934,8 @@ struct ContentView: View {
         }
         SharedStore.saveSubscriptionGroups(subGroups)
 
-        // Preserve ALL manual nodes (both Xray & Proxyan SOCKS5/HTTP) and all OTHER subscription groups!
         let preserved = profiles.filter { $0.subscriptionId != groupId }
-        profiles = importedProfiles + preserved
+        profiles = mergedImports + preserved
         SharedStore.saveProfiles(profiles)
     }
 
@@ -707,11 +980,14 @@ private struct HomeTabView: View {
     @Binding var profiles: [SavedProxyProfile]
     let subGroups: [SubscriptionGroup]
     let isRefreshingSub: Bool
+    let deadNodeCount: Int
 
     let onAdd: () -> Void
     let onSelect: (SavedProxyProfile) -> Void
+    let onTogglePin: (SavedProxyProfile) -> Void
     let onEdit: (SavedProxyProfile) -> Void
     let onDelete: (SavedProxyProfile) -> Void
+    let onCleanDeadNodes: () -> Void
     let onCopyLink: (SavedProxyProfile) -> Void
     let onShowProfileQR: (SavedProxyProfile) -> Void
     let onPingProfile: (SavedProxyProfile) -> Void
@@ -753,8 +1029,13 @@ private struct HomeTabView: View {
                 ($0.groupName?.lowercased().contains(q) ?? false)
             }
         }
-        if sortByPing {
-            list.sort { a, b in
+        // Always keep ⭐ Pinned servers at the top; sort by ping within pinned/unpinned if enabled
+        let pinned = list.filter { $0.isPinned }
+        let unpinned = list.filter { !$0.isPinned }
+
+        func sortChunk(_ items: [SavedProxyProfile]) -> [SavedProxyProfile] {
+            guard sortByPing else { return items }
+            return items.sorted { a, b in
                 let pa = vpn.profilePings[a.id]
                 let pb = vpn.profilePings[b.id]
                 switch (pa, pb) {
@@ -769,7 +1050,7 @@ private struct HomeTabView: View {
                 }
             }
         }
-        return list
+        return sortChunk(pinned) + sortChunk(unpinned)
     }
 
     private var activeProfile: SavedProxyProfile? {
@@ -787,6 +1068,7 @@ private struct HomeTabView: View {
                     }
                     powerAndStatsCard
                     PublicIpBar(vpn: vpn)
+                    SpeedAndServiceTestCard(vpn: vpn)
                     serverListCard
                 }
                 .padding(14)
@@ -831,7 +1113,6 @@ private struct HomeTabView: View {
         }
     }
 
-    // Composite wrapper: only PowerCircleSection + TelemetryStatsStrip observe `vpn.telemetry`
     private var powerAndStatsCard: some View {
         VStack(spacing: 12) {
             PowerCircleSection(
@@ -861,11 +1142,22 @@ private struct HomeTabView: View {
 
     private var serverListCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text("MÁY CHỦ (\(displayedProfiles.count))")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(AppTheme.textSub)
                 Spacer()
+                if deadNodeCount > 0 {
+                    Button(action: onCleanDeadNodes) {
+                        Text("🧹 Dọn (\(deadNodeCount))")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(7)
+                    }
+                }
                 if displayedProfiles.count > 1 {
                     Button(action: { onAutoSelectBest(displayedProfiles) }) {
                         Text("🚀 Tự chọn")
@@ -900,7 +1192,6 @@ private struct HomeTabView: View {
                 .disabled(vpn.isPingingAll)
             }
 
-            // Quick action row
             HStack(spacing: 6) {
                 Button(action: onAutoDetectAndroid) {
                     Text("🔍 Android")
@@ -938,7 +1229,6 @@ private struct HomeTabView: View {
                 }
             }
 
-            // Subscription & Manual group filter bar
             if !subGroups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -1001,6 +1291,7 @@ private struct HomeTabView: View {
                         pingVal: vpn.profilePings[item.id],
                         canDelete: profiles.count > 1,
                         onSelect: { onSelect(item) },
+                        onTogglePin: { onTogglePin(item) },
                         onShowQR: { onShowProfileQR(item) },
                         onEdit: { onEdit(item) },
                         onCopy: { onCopyLink(item) },
@@ -1029,7 +1320,132 @@ private struct HomeTabView: View {
     }
 }
 
-// MARK: - Isolated High-Frequency Leaf Views (Prevent whole-screen SwiftUI lag)
+// MARK: - Mini Speedtest & Service Unlock Card
+
+private struct SpeedAndServiceTestCard: View {
+    @ObservedObject var vpn: VPNManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button(action: { vpn.toggleSpeedtest() }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: vpn.isRunningSpeedtest ? "stop.circle.fill" : "speedometer")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(vpn.isRunningSpeedtest ? "Dừng đo" : "Đo tốc độ")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(vpn.isRunningSpeedtest ? AppTheme.amber : AppTheme.pillDark)
+                    .cornerRadius(9)
+                }
+
+                Button(action: { vpn.runServiceUnlockCheck() }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(vpn.isCheckingServices ? "Đang test..." : "Test ChatGPT/TikTok")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundColor(AppTheme.cyanAccent)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 36)
+                    .background(AppTheme.pillDark)
+                    .cornerRadius(9)
+                }
+                .disabled(vpn.isCheckingServices)
+            }
+
+            if vpn.isRunningSpeedtest || vpn.speedtestMbps != nil || vpn.speedtestError != nil {
+                VStack(alignment: .leading, spacing: 5) {
+                    if let err = vpn.speedtestError {
+                        Text("⚠ \(err)")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.amber)
+                    } else if let mbps = vpn.speedtestMbps {
+                        HStack {
+                            Text(String(format: "⚡ %.1f Mbps", mbps))
+                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .foregroundColor(AppTheme.emerald)
+                            Text("(\(SharedStore.formatBytes(vpn.speedtestBytesPerSec))/s)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(AppTheme.textSub)
+                            Spacer()
+                            if vpn.isRunningSpeedtest {
+                                Text("\(Int(vpn.speedtestProgress * 100))%")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                            }
+                        }
+                        if vpn.isRunningSpeedtest {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(AppTheme.pillDark)
+                                        .frame(height: 5)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(AppTheme.emerald)
+                                        .frame(width: max(6, geo.size.width * CGFloat(min(1.0, vpn.speedtestProgress))), height: 5)
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if !vpn.serviceResults.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(vpn.serviceResults) { item in
+                            HStack(spacing: 4) {
+                                Text(item.name)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text(statusLabel(for: item.status))
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(statusColor(for: item.status))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.bgDark)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(statusColor(for: item.status).opacity(0.45), lineWidth: 1)
+                            )
+                            .cornerRadius(7)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(AppTheme.cardDark)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+        .cornerRadius(14)
+    }
+
+    private func statusLabel(for status: ServiceStatusKind) -> String {
+        switch status {
+        case .ok(let ms): return "\(ms)ms"
+        case .restricted: return "Chặn(403)"
+        case .unreachable: return "Lỗi"
+        }
+    }
+
+    private func statusColor(for status: ServiceStatusKind) -> Color {
+        switch status {
+        case .ok(let ms): return ms < 350 ? AppTheme.emerald : AppTheme.amber
+        case .restricted: return AppTheme.amber
+        case .unreachable: return .red
+        }
+    }
+}
+
+// MARK: - Isolated High-Frequency Leaf Views
 
 private struct PowerCircleSection: View {
     @ObservedObject var vpn: VPNManager
@@ -1051,8 +1467,21 @@ private struct PowerCircleSection: View {
         }
     }
 
+    private var activeDpiBadges: String {
+        var tags: [String] = []
+        if config.enableSpoofSni && !config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+            tags.append("SNI:\(XrayBridge.cleanDomainInput(config.spoofSni))")
+        } else if config.autoSpoofSni {
+            tags.append("AutoSpoof")
+        }
+        if config.enableTlsFragment {
+            tags.append("Frag:\(config.fragmentPackets)")
+        }
+        return tags.joined(separator: " • ")
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 11) {
             Button(action: onToggle) {
                 ZStack {
                     Circle()
@@ -1087,7 +1516,7 @@ private struct PowerCircleSection: View {
             .padding(.top, 2)
 
             if let prof = activeProfile {
-                Text(prof.name)
+                Text(prof.displayFlagAndName)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(AppTheme.cyanAccent)
                     .lineLimit(1)
@@ -1127,6 +1556,16 @@ private struct PowerCircleSection: View {
                 .padding(.vertical, 3)
                 .background(AppTheme.bgDark)
                 .cornerRadius(6)
+            }
+
+            if !activeDpiBadges.isEmpty && config.protocolType.usesXrayCore {
+                Text("🛡 \(activeDpiBadges)")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(AppTheme.emerald)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(AppTheme.bgDark)
+                    .cornerRadius(6)
             }
         }
     }
@@ -1320,24 +1759,25 @@ private struct ServerRowView: View {
     let pingVal: Int?
     let canDelete: Bool
     let onSelect: () -> Void
+    let onTogglePin: () -> Void
     let onShowQR: () -> Void
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Button(action: onSelect) {
-                HStack(spacing: 9) {
+                HStack(spacing: 8) {
                     Text(item.config.protocolType.badge)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundColor(.white)
-                        .frame(width: 44, height: 26)
+                        .frame(width: 42, height: 26)
                         .background(AppTheme.badgeColor(for: item.config.protocolType))
                         .cornerRadius(6)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name)
+                        Text(item.displayFlagAndName)
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)
@@ -1361,17 +1801,25 @@ private struct ServerRowView: View {
 
                     if let p = pingVal {
                         Text(p > 0 ? "\(p) ms" : "Lỗi")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(p <= 0 ? .red : (p < 150 ? AppTheme.emerald : AppTheme.amber))
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 5)
                             .padding(.vertical, 3)
                             .background(AppTheme.bgDark)
                             .cornerRadius(5)
                     } else if active {
                         Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
                             .foregroundColor(AppTheme.emerald)
                     }
                 }
+            }
+
+            Button(action: onTogglePin) {
+                Image(systemName: item.isPinned ? "star.fill" : "star")
+                    .font(.system(size: 12))
+                    .foregroundColor(item.isPinned ? AppTheme.amber : AppTheme.textSub.opacity(0.65))
+                    .padding(4)
             }
 
             Button(action: onShowQR) {
@@ -1390,7 +1838,7 @@ private struct ServerRowView: View {
 
             Button(action: onCopy) {
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundColor(AppTheme.textSub)
                     .padding(4)
             }
@@ -1404,14 +1852,18 @@ private struct ServerRowView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 10)
         .background(AppTheme.pillDark)
-        .overlay(RoundedRectangle(cornerRadius: 11).stroke(active ? AppTheme.emerald : AppTheme.borderDark, lineWidth: active ? 1.5 : 1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11)
+                .stroke(active ? AppTheme.emerald : (item.isPinned ? AppTheme.amber.opacity(0.55) : AppTheme.borderDark), lineWidth: active ? 1.5 : 1)
+        )
         .cornerRadius(11)
     }
 }
 
-// MARK: - TAB 2: ROUTING (Observes VPNManager only for status & activeTunnelConfig, never telemetry)
+// MARK: - TAB 2: ROUTING & MAGIC V2RAY ANTI-DPI / SPOOF SNI
 
 private struct RoutingTabView: View {
     @Binding var config: ProxyConfigModel
@@ -1425,23 +1877,31 @@ private struct RoutingTabView: View {
         return config.hasRoutingDiff(from: running)
     }
 
+    private let spoofPresets: [(label: String, domain: String)] = [
+        ("Speedtest", "www.speedtest.com"),
+        ("TikTok", "m.tiktok.com"),
+        ("YouTube", "m.youtube.com"),
+        ("Zalo", "zalo.me"),
+        ("Liên Quân", "dl.kgvn.garenanow.com"),
+        ("Facebook", "m.facebook.com")
+    ]
+
     var body: some View {
         ZStack {
             AppTheme.bgDark.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Quy tắc & Định tuyến")
+                    Text("Quy tắc & Chống DPI")
                         .font(.system(size: 22, weight: .bold))
                         .foregroundColor(.white)
 
-                    // 1-Tap Reconnect Banner when routing rules changed while connected
                     if hasUnappliedChanges {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Quy tắc đã thay đổi")
+                                Text("Cấu hình đã thay đổi")
                                     .font(.system(size: 13, weight: .bold))
                                     .foregroundColor(.white)
-                                Text("Bấm Áp dụng ngay để khởi động lại đường hầm với quy tắc mới.")
+                                Text("Bấm Áp dụng ngay để kết nối lại với thiết lập mới.")
                                     .font(.system(size: 11))
                                     .foregroundColor(AppTheme.textSub)
                             }
@@ -1462,7 +1922,7 @@ private struct RoutingTabView: View {
                         .cornerRadius(14)
                     }
 
-                    // Smart Routing Mode Card (Global vs Bypass VN)
+                    // 1. Smart Routing Mode Card
                     VStack(alignment: .leading, spacing: 10) {
                         Text("CHẾ ĐỘ ĐỊNH TUYẾN (SPLIT TUNNELING)")
                             .font(.system(size: 11, weight: .bold))
@@ -1505,6 +1965,216 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 2. Magic V2Ray Style: Spoof SNI Card
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("SNI GIẢ (SPOOF SNI — KIỂU MAGIC V2RAY)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle("Tự động Spoof SNI", isOn: $config.autoSpoofSni)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .onChange(of: config.autoSpoofSni) { _ in SharedStore.saveConfig(config) }
+                            Text("Node TLS kết nối tới tên miền khác với SNI sẽ tự dùng tên miền đó làm SNI mồi và giữ xác minh cert gốc.")
+                                .font(.system(size: 11))
+                                .foregroundColor(AppTheme.textSub)
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Toggle("SNI giả tùy chỉnh (Spoof SNI / Bug Host 4G)", isOn: $config.enableSpoofSni)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableSpoofSni) { enabled in
+                                if enabled && config.spoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    if !NetworkDiagnostics.isRawIPAddress(config.host) && config.host.contains(".") {
+                                        config.spoofSni = config.host
+                                    } else {
+                                        config.spoofSni = "www.speedtest.com"
+                                    }
+                                }
+                                SharedStore.saveConfig(config)
+                            }
+
+                        if config.enableSpoofSni {
+                            VStack(alignment: .leading, spacing: 9) {
+                                Text("Tên miền giả (Spoof Domain):")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSub)
+
+                                TextField("www.speedtest.com hoặc m.tiktok.com", text: $config.spoofSni)
+                                    .keyboardType(.URL)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(10)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                    .onChange(of: config.spoofSni) { _ in SharedStore.saveConfig(config) }
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(spoofPresets, id: \.domain) { item in
+                                            let active = (XrayBridge.cleanDomainInput(config.spoofSni) == item.domain)
+                                            Button(action: {
+                                                config.spoofSni = item.domain
+                                                SharedStore.saveConfig(config)
+                                            }) {
+                                                Text(item.label)
+                                                    .font(.system(size: 11, weight: .bold))
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 6)
+                                                    .background(active ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                                    .cornerRadius(7)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text("Phương thức giả mạo trên iOS:")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSub)
+
+                                ForEach(SpoofSniMode.allCases) { mode in
+                                    let sel = (config.spoofMode == mode)
+                                    Button(action: {
+                                        config.spoofMode = mode
+                                        SharedStore.saveConfig(config)
+                                    }) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(sel ? AppTheme.emerald : AppTheme.textSub)
+                                            Text(mode.displayName)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundColor(.white)
+                                            Spacer()
+                                        }
+                                        .padding(9)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(8)
+                                    }
+                                }
+
+                                Text("Xác minh chứng chỉ theo tên (verifyPeerCertByName, tùy chọn):")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSub)
+
+                                TextField("Để trống = tự động theo tên miền cert gốc của node", text: $config.verifyPeerCertByName)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(10)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                    .onChange(of: config.verifyPeerCertByName) { _ in SharedStore.saveConfig(config) }
+                            }
+                            .padding(.top, 2)
+                        }
+
+                        Text("Hỗ trợ tự nhận diện luôn các link xuất từ Magic V2Ray có gắn ?spoof=... hoặc ?fm=...")
+                            .font(.system(size: 10))
+                            .foregroundColor(AppTheme.textSub.opacity(0.85))
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 3. Magic V2Ray Style: Firewall Fragment (Anti-DPI FinalMask TCP)
+                    VStack(alignment: .leading, spacing: 11) {
+                        Text("PHÂN MẢNH FIREWALL (CHỐNG DPI / CHẶN — FINALMASK)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        Toggle("Bật phân mảnh gói (Anti-DPI Fragment)", isOn: $config.enableTlsFragment)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .onChange(of: config.enableTlsFragment) { _ in SharedStore.saveConfig(config) }
+
+                        if config.enableTlsFragment {
+                            VStack(alignment: .leading, spacing: 9) {
+                                Text("Đối tượng gói phân mảnh (Packets):")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSub)
+
+                                HStack(spacing: 8) {
+                                    ForEach(["tlshello", "1-3"], id: \.self) { pkt in
+                                        let sel = (config.fragmentPackets == pkt)
+                                        Button(action: {
+                                            config.fragmentPackets = pkt
+                                            SharedStore.saveConfig(config)
+                                        }) {
+                                            Text(pkt == "tlshello" ? "tlshello (Gói TLS SNI)" : "1-3 (Luồng TCP đầu)")
+                                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                                .foregroundColor(.white)
+                                                .frame(maxWidth: .infinity)
+                                                .frame(height: 35)
+                                                .background(sel ? AppTheme.emerald : AppTheme.pillDark)
+                                                .cornerRadius(8)
+                                        }
+                                    }
+                                }
+
+                                Text("Độ dài phân mảnh (Length min-max, hỗ trợ nhiều bước):")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.textSub)
+
+                                TextField("50-100", text: $config.fragmentLength)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(10)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                    .onChange(of: config.fragmentLength) { _ in SharedStore.saveConfig(config) }
+
+                                HStack(spacing: 6) {
+                                    fragPresetChip("Magic Chuẩn", len: "50-100", delay: "10-20")
+                                    fragPresetChip("Cắt sâu SNI", len: "1-3, 10-20, 50-100", delay: "10-20")
+                                    fragPresetChip("Nhẹ / Nhanh", len: "100-200", delay: "5-10")
+                                }
+
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Độ trễ (ms):")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(AppTheme.textSub)
+                                        TextField("10-20", text: $config.fragmentInterval)
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(10)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: config.fragmentInterval) { _ in SharedStore.saveConfig(config) }
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Số mảnh tối đa:")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(AppTheme.textSub)
+                                        TextField("Trống = tự do", text: $config.fragmentMaxSplit)
+                                            .autocapitalization(.none)
+                                            .disableAutocorrection(true)
+                                            .padding(10)
+                                            .background(AppTheme.pillDark)
+                                            .cornerRadius(8)
+                                            .foregroundColor(.white)
+                                            .onChange(of: config.fragmentMaxSplit) { _ in SharedStore.saveConfig(config) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 4. Tunnel Options
                     VStack(alignment: .leading, spacing: 12) {
                         Text("CHẾ ĐỘ ĐƯỜNG HẦM (TUNNEL)")
                             .font(.system(size: 11, weight: .bold))
@@ -1530,6 +2200,39 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 5. Custom Blocked Domains
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("TÊN MIỀN TỰ CHẶN THÊM (BLOCKLIST)")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(AppTheme.textSub)
+                            Spacer()
+                            Button(action: appendBlockIosOtaDomains) {
+                                Text("+ Chặn cập nhật iOS")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(AppTheme.amber)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(6)
+                            }
+                        }
+
+                        TextField("vd: ads.example.com, mesu.apple.com", text: $config.blockedDomains)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+                            .onChange(of: config.blockedDomains) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // 6. DNS Card
                     VStack(alignment: .leading, spacing: 10) {
                         Text("MÁY CHỦ DNS (Xray tự động bọc DoH qua proxy)")
                             .font(.system(size: 11, weight: .bold))
@@ -1555,13 +2258,14 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 7. MTU Card
                     VStack(alignment: .leading, spacing: 10) {
                         Text("KÍCH THƯỚC GÓI MTU (MẶC ĐỊNH: 1500)")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(AppTheme.textSub)
 
                         HStack(spacing: 8) {
-                            ForEach([1280, 1400, 1500, 9000], id: \.self) { val in
+                            ForEach([1280, 1350, 1400, 1500], id: \.self) { val in
                                 Button(action: {
                                     config.mtu = val
                                     SharedStore.saveConfig(config)
@@ -1582,6 +2286,7 @@ private struct RoutingTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
+                    // 8. Custom Bypass Domains
                     VStack(alignment: .leading, spacing: 8) {
                         Text("TÊN MIỀN BỎ QUA TÙY CHỈNH (XRAY & HTTP)")
                             .font(.system(size: 11, weight: .bold))
@@ -1617,6 +2322,36 @@ private struct RoutingTabView: View {
         }
     }
 
+    private func fragPresetChip(_ label: String, len: String, delay: String) -> some View {
+        let active = (config.fragmentLength == len)
+        return Button(action: {
+            config.fragmentLength = len
+            config.fragmentInterval = delay
+            SharedStore.saveConfig(config)
+        }) {
+            Text(label)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(active ? AppTheme.emerald : AppTheme.pillDark)
+                .cornerRadius(7)
+        }
+    }
+
+    private func appendBlockIosOtaDomains() {
+        let otaDomains = ["mesu.apple.com", "gdmf.apple.com", "updates-http.cdn-apple.com"]
+        var existing = config.blockedDomains
+            .components(separatedBy: CharacterSet(charactersIn: ",;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for d in otaDomains where !existing.contains(d) {
+            existing.append(d)
+        }
+        config.blockedDomains = existing.joined(separator: ", ")
+        SharedStore.saveConfig(config)
+    }
+
     private func dnsChip(_ label: String, _ servers: String) -> some View {
         Button(action: {
             config.dnsServer = servers
@@ -1633,7 +2368,7 @@ private struct RoutingTabView: View {
     }
 }
 
-// MARK: - TAB 3: SETTINGS & LOGS
+// MARK: - TAB 3: SETTINGS, BACKUP, SHORTCUTS & LOGS
 
 private struct SettingsTabView: View {
     @ObservedObject var vpn: VPNManager
@@ -1641,6 +2376,10 @@ private struct SettingsTabView: View {
     @Binding var config: ProxyConfigModel
     let subGroups: [SubscriptionGroup]
     let xrayVersionText: String
+    let onExportBackupFile: () -> Void
+    let onImportBackupFile: () -> Void
+    let onCopyBackupClipboard: () -> Void
+    let onPasteBackupClipboard: () -> Void
     let onResetLifetime: () -> Void
     let onResetConnections: () -> Void
 
@@ -1648,12 +2387,19 @@ private struct SettingsTabView: View {
         subGroups.filter { $0.quota != nil }
     }
 
+    private let shortcutSchemes: [(title: String, url: String)] = [
+        ("Bật VPN ngay", "proxyan://connect"),
+        ("Tự chọn node nhanh nhất & nối", "proxyan://fast"),
+        ("Ngắt kết nối VPN", "proxyan://disconnect"),
+        ("Đảo Bật / Tắt VPN", "proxyan://toggle")
+    ]
+
     var body: some View {
         ZStack {
             AppTheme.bgDark.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Cài đặt & Nhật ký")
+                    Text("Cài đặt & Sao lưu")
                         .font(.system(size: 22, weight: .bold))
                         .foregroundColor(.white)
 
@@ -1670,6 +2416,108 @@ private struct SettingsTabView: View {
                         Toggle("Tự kiểm tra IP sau khi kết nối", isOn: $vpn.autoCheckIpOnConnect)
                             .font(.system(size: 14))
                             .foregroundColor(.white)
+
+                        Toggle("Tự làm mới ngầm gói Sub sau mỗi 12 giờ", isOn: $config.autoRefreshSubsOnLaunch)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.autoRefreshSubsOnLaunch) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // Backup & Restore Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("SAO LƯU & KHÔI PHỤC (MÁY CHỦ + SUB + QUY TẮC)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        HStack(spacing: 8) {
+                            Button(action: onExportBackupFile) {
+                                Text("📤 Xuất file .json")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(AppTheme.primaryBlue)
+                                    .cornerRadius(9)
+                            }
+                            Button(action: onImportBackupFile) {
+                                Text("📥 Nhập file .json")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 38)
+                                    .background(AppTheme.emerald)
+                                    .cornerRadius(9)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button(action: onCopyBackupClipboard) {
+                                Text("📋 Copy JSON Backup")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(AppTheme.cyanAccent)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                            }
+                            Button(action: onPasteBackupClipboard) {
+                                Text("📥 Khôi phục từ Clipboard")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // iOS Shortcuts URL Scheme Card
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("PHÍM TẮT iOS (SHORTCUTS & TỰ ĐỘNG HÓA)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.textSub)
+
+                        Text("Dùng hành động \"Mở URL\" trong app Phím tắt (Shortcuts) của iOS để tự bật/tắt VPN khi mở TikTok/ChatGPT hoặc khi nối Wi-Fi:")
+                            .font(.system(size: 11))
+                            .foregroundColor(AppTheme.textSub)
+
+                        ForEach(shortcutSchemes, id: \.url) { sc in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(sc.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundColor(.white)
+                                    Text(sc.url)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(AppTheme.cyanAccent)
+                                }
+                                Spacer()
+                                Button(action: {
+                                    UIPasteboard.general.string = sc.url
+                                    vpn.infoBanner = "✓ Đã copy \(sc.url)"
+                                }) {
+                                    Text("Copy")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(AppTheme.pillDark)
+                                        .cornerRadius(6)
+                                }
+                            }
+                            .padding(8)
+                            .background(AppTheme.bgDark)
+                            .cornerRadius(8)
+                        }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -1734,7 +2582,6 @@ private struct SettingsTabView: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Subscription Quota card (supports multiple subscriptions)
                     if !groupsWithQuota.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("HẠN MỨC CÁC GÓI SUBSCRIPTION")
@@ -1774,7 +2621,6 @@ private struct SettingsTabView: View {
                         .cornerRadius(14)
                     }
 
-                    // Separate telemetry card so only this section updates on 2s tick
                     SettingsTrafficCard(telemetry: vpn.telemetry, onResetLifetime: onResetLifetime)
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -1937,7 +2783,6 @@ private struct ServerEditorModal: View {
                         .cornerRadius(8)
                         .foregroundColor(.white)
 
-                    // Scrollable protocol pills: fits cleanly on 375pt iPhone 7 Plus
                     VStack(alignment: .leading, spacing: 6) {
                         Text("GIAO THỨC")
                             .font(.system(size: 10, weight: .bold))
@@ -1966,7 +2811,7 @@ private struct ServerEditorModal: View {
                     }
 
                     if editProto.usesXrayCore {
-                        Text("Dán link \(editProto.badge):")
+                        Text("Dán link \(editProto.badge) (hỗ trợ cả link xuất từ Magic V2Ray có ?spoof= / ?fm=):")
                             .font(.system(size: 12))
                             .foregroundColor(AppTheme.textSub)
 
@@ -2074,7 +2919,6 @@ private struct SubscriptionModal: View {
                         .font(.system(size: 12))
                         .foregroundColor(AppTheme.textSub)
 
-                    // Add new subscription card
                     VStack(alignment: .leading, spacing: 10) {
                         Text("THÊM GÓI SUB MỚI")
                             .font(.system(size: 11, weight: .bold))
@@ -2136,7 +2980,6 @@ private struct SubscriptionModal: View {
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
                     .cornerRadius(14)
 
-                    // Existing subscriptions list
                     if !subGroups.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {

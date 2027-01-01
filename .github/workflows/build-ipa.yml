@@ -135,9 +135,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.1
-          name: "Proxyan Client iOS v5.1 (Bypass VN + Clash YAML Multi-Sub + Chống Treo Mạng + QR Ảnh)"
-          body: "Bản v5.1 nâng cấp mạnh mẽ: (1) Định tuyến Thông minh Bỏ qua Web/App Ngân hàng VN (.vn, Zalo, VNeID, MoMo...) siêu nhẹ <10 KB RAM + mở rộng AdBlock VN; (2) Tự hồi phục kết nối khi chuyển mạng Wi-Fi <-> 4G (KVO defaultPath chống treo socket trên iOS 15) + hỗ trợ server thuần IPv6 + nút 'Áp dụng ngay' khi đổi Quy tắc + nút 'Tự chọn' máy chủ Ping thấp nhất; (3) Đọc trực tiếp Subscription định dạng Clash/Mihomo YAML, quản lý nhiều gói Sub riêng biệt không làm mất máy chủ thêm thủ công; (4) Quét mã QR từ ảnh trong Thư viện và xuất/chia sẻ mã QR của từng máy chủ."
+          tag_name: v5.2
+          name: "Proxyan Client iOS v5.2 (Magic V2Ray Spoof SNI & Anti-DPI Fragment + Speedtest + Backup/Shortcuts)"
+          body: "Bản v5.2 nâng cấp toàn diện: (1) Spoof SNI & Phân mảnh Firewall chống DPI kiểu Magic V2Ray trên nền Xray-core v26 (Tự động Spoof SNI, SNI giả tùy chỉnh + verifyPeerCertByName, FinalMask TCP Fragment tùy chỉnh packets/lengths/delays/maxSplit, tương thích link ?spoof= & ?fm= từ Magic V2Ray); (2) Mini Speedtest đo Mbps không đệm RAM + Test mở khóa Google/YouTube/TikTok/ChatGPT/Telegram 1 chạm; (3) Quản lý máy chủ Pro: Ghim yêu thích (⭐), tự gắn cờ quốc gia, dọn sạch node lỗi 1 chạm, tự làm mới Sub sau 12h; (4) Ô tự chặn tên miền riêng (+ Chặn cập nhật iOS); (5) Sao lưu/Khôi phục cấu hình file .json và tích hợp URL Scheme proxyan:// cho Phím tắt iOS (Shortcuts)."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

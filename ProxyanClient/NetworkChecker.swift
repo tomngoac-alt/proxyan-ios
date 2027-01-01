@@ -13,6 +13,205 @@ struct SubscriptionFetchOutput {
     let suggestedName: String
 }
 
+enum ServiceStatusKind: Equatable {
+    case ok(Int)       // HTTP reachable with latency in ms
+    case restricted    // HTTP 403 / 451 (IP blocked or geo-restricted)
+    case unreachable   // Timeout or network error
+}
+
+struct ServiceCheckItem: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let status: ServiceStatusKind
+}
+
+/// Zero-buffer streaming speedtest: counts incoming chunk bytes and discards buffers immediately (0 MB RAM spike).
+final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
+    typealias ProgressHandler = (_ mbps: Double, _ bytesPerSec: UInt64, _ progress: Double) -> Void
+    typealias CompletionHandler = (Result<(mbps: Double, bytesPerSec: UInt64, totalBytes: UInt64), Error>) -> Void
+
+    private let primaryUrl = "https://speed.cloudflare.com/__down?bytes=15000000"
+    private let fallbackUrl = "https://cachefly.cachefly.net/10mb.test"
+    private let maxDurationSec: Double = 5.0
+
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var task: URLSessionDataTask?
+    private var cutoffWork: DispatchWorkItem?
+
+    private var firstByteTime: DispatchTime?
+    private var lastReportTime: DispatchTime = .now()
+    private var receivedBytes: UInt64 = 0
+    private var didFinish: Bool = false
+    private var usingFallback: Bool = false
+
+    private var onProgress: ProgressHandler?
+    private var onCompletion: CompletionHandler?
+
+    func start(onProgress: @escaping ProgressHandler, onCompletion: @escaping CompletionHandler) {
+        cancel()
+        self.onProgress = onProgress
+        self.onCompletion = onCompletion
+        startAttempt(urlString: primaryUrl, isFallback: false)
+    }
+
+    func cancel() {
+        lock.lock()
+        didFinish = true
+        cutoffWork?.cancel()
+        cutoffWork = nil
+        let oldTask = task
+        let oldSession = session
+        task = nil
+        session = nil
+        lock.unlock()
+
+        oldTask?.cancel()
+        oldSession?.invalidateAndCancel()
+    }
+
+    private func startAttempt(urlString: String, isFallback: Bool) {
+        guard let url = URL(string: urlString) else {
+            DispatchQueue.main.async { [weak self] in
+                self?.onCompletion?(.failure(URLError(.badURL)))
+            }
+            return
+        }
+
+        lock.lock()
+        didFinish = false
+        usingFallback = isFallback
+        firstByteTime = nil
+        receivedBytes = 0
+        lastReportTime = .now()
+        lock.unlock()
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 6.0
+        cfg.timeoutIntervalForResource = maxDurationSec + 4.0
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+
+        let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
+        opQueue.qualityOfService = .userInitiated
+
+        let newSession = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue("Proxyan-iOS/5.2", forHTTPHeaderField: "User-Agent")
+
+        let dataTask = newSession.dataTask(with: req)
+
+        let timerWork = DispatchWorkItem { [weak self] in
+            self?.completeTest(transportError: nil, timedCutoff: true)
+        }
+
+        lock.lock()
+        self.session = newSession
+        self.task = dataTask
+        self.cutoffWork = timerWork
+        lock.unlock()
+
+        dataTask.resume()
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + maxDurationSec + 0.8, execute: timerWork)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let chunkLen = UInt64(data.count)
+        guard chunkLen > 0 else { return }
+
+        let now = DispatchTime.now()
+        var reportSnapshot: (Double, UInt64, Double)? = nil
+        var reachedDuration = false
+
+        lock.lock()
+        if !didFinish {
+            if firstByteTime == nil {
+                firstByteTime = now
+                lastReportTime = now
+            }
+            receivedBytes &+= chunkLen
+
+            if let t0 = firstByteTime {
+                let elapsed = Double(now.uptimeNanoseconds - t0.uptimeNanoseconds) / 1_000_000_000.0
+                let sinceLast = Double(now.uptimeNanoseconds - lastReportTime.uptimeNanoseconds) / 1_000_000_000.0
+                if elapsed >= 0.18 && sinceLast >= 0.25 {
+                    lastReportTime = now
+                    let bps = Double(receivedBytes) / elapsed
+                    let mbps = (bps * 8.0) / 1_000_000.0
+                    let prog = min(0.98, elapsed / maxDurationSec)
+                    reportSnapshot = (mbps, UInt64(max(0, bps)), prog)
+                }
+                if elapsed >= maxDurationSec {
+                    reachedDuration = true
+                }
+            }
+        }
+        lock.unlock()
+
+        if let (mbps, bps, prog) = reportSnapshot {
+            DispatchQueue.main.async { [weak self] in
+                self?.onProgress?(mbps, bps, prog)
+            }
+        }
+        if reachedDuration {
+            completeTest(transportError: nil, timedCutoff: true)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        completeTest(transportError: error, timedCutoff: false)
+    }
+
+    private func completeTest(transportError: Error?, timedCutoff: Bool) {
+        lock.lock()
+        guard !didFinish else {
+            lock.unlock()
+            return
+        }
+        didFinish = true
+        cutoffWork?.cancel()
+        cutoffWork = nil
+        let bytes = receivedBytes
+        let t0 = firstByteTime
+        let wasFallback = usingFallback
+        let activeTask = task
+        let activeSession = session
+        task = nil
+        session = nil
+        lock.unlock()
+
+        activeTask?.cancel()
+        activeSession?.invalidateAndCancel()
+
+        if bytes < 16_384 && !wasFallback {
+            // Primary CDN blocked or unreachable; try fallback CDN once
+            startAttempt(urlString: fallbackUrl, isFallback: true)
+            return
+        }
+
+        let now = DispatchTime.now()
+        if bytes > 0, let start = t0 {
+            let elapsed = max(0.15, Double(now.uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000_000.0)
+            let bps = Double(bytes) / elapsed
+            let mbps = (bps * 8.0) / 1_000_000.0
+            DispatchQueue.main.async { [weak self] in
+                self?.onProgress?(mbps, UInt64(bps), 1.0)
+                self?.onCompletion?(.success((mbps: mbps, bytesPerSec: UInt64(bps), totalBytes: bytes)))
+            }
+        } else {
+            let err = (!timedCutoff ? transportError : nil) ?? NSError(
+                domain: "com.proxyan.client",
+                code: 40,
+                userInfo: [NSLocalizedDescriptionKey: "Không tải được dữ liệu đo tốc độ (kiểm tra kết nối mạng/VPN)"]
+            )
+            DispatchQueue.main.async { [weak self] in
+                self?.onCompletion?(.failure(err))
+            }
+        }
+    }
+}
+
 enum NetworkChecker {
     private static let pingQueue = DispatchQueue(label: "com.proxyan.client.ping", attributes: .concurrent)
 
@@ -63,6 +262,67 @@ enum NetworkChecker {
         }
     }
 
+    /// Tests unlock status & HTTPS latency to popular international services through the current connection.
+    static func checkPopularServices(completion: @escaping ([ServiceCheckItem]) -> Void) {
+        let targets: [(id: String, name: String, url: String)] = [
+            ("google", "Google", "https://www.gstatic.com/generate_204"),
+            ("youtube", "YouTube", "https://www.youtube.com/generate_204"),
+            ("tiktok", "TikTok", "https://www.tiktok.com/robots.txt"),
+            ("chatgpt", "ChatGPT", "https://chatgpt.com/robots.txt"),
+            ("telegram", "Telegram", "https://core.telegram.org/favicon.ico")
+        ]
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4.5
+        cfg.timeoutIntervalForResource = 5.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let session = URLSession(configuration: cfg)
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var resultsById: [String: ServiceCheckItem] = [:]
+
+        for target in targets {
+            guard let url = URL(string: target.url) else { continue }
+            group.enter()
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 4.5
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 15_8 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+            req.setValue("bytes=0-63", forHTTPHeaderField: "Range")
+
+            let start = DispatchTime.now()
+            session.dataTask(with: req) { _, response, error in
+                let nanos = DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds
+                let ms = max(1, Int(nanos / 1_000_000))
+                let kind: ServiceStatusKind
+                if error != nil {
+                    kind = .unreachable
+                } else if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 403 || http.statusCode == 451 {
+                        kind = .restricted
+                    } else {
+                        kind = .ok(ms)
+                    }
+                } else {
+                    kind = .unreachable
+                }
+
+                lock.lock()
+                resultsById[target.id] = ServiceCheckItem(id: target.id, name: target.name, status: kind)
+                lock.unlock()
+                group.leave()
+            }.resume()
+        }
+
+        session.finishTasksAndInvalidate()
+
+        group.notify(queue: .main) {
+            let ordered = targets.compactMap { resultsById[$0.id] }
+            completion(ordered)
+        }
+    }
+
     /// Checks public IP, country and ISP over HTTPS through the active VPN/Proxy tunnel.
     static func fetchPublicIp(completion: @escaping (Result<PublicIpInfo, Error>) -> Void) {
         let cfg = URLSessionConfiguration.ephemeral
@@ -72,6 +332,7 @@ enum NetworkChecker {
 
         func runFallback(_ prevError: Error?) -> Void {
             guard let fallbackUrl = URL(string: "https://api.ipify.org?format=json") else {
+                session.finishTasksAndInvalidate()
                 DispatchQueue.main.async {
                     completion(.failure(prevError ?? URLError(.cannotConnectToHost)))
                 }
@@ -81,6 +342,7 @@ enum NetworkChecker {
             req.timeoutInterval = 5.5
             req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             session.dataTask(with: req) { fbData, _, fbErr in
+                session.finishTasksAndInvalidate()
                 if let fbData = fbData,
                    let json = try? JSONSerialization.jsonObject(with: fbData) as? [String: Any],
                    let ip = json["ip"] as? String, !ip.isEmpty {
@@ -95,7 +357,6 @@ enum NetworkChecker {
             }.resume()
         }
 
-        // Primary: ipwho.is (HTTPS, single request returns ip + country + ISP)
         guard let url = URL(string: "https://ipwho.is/") else {
             runFallback(nil)
             return
@@ -103,12 +364,13 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.1", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/5.2", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let ip = json["ip"] as? String, !ip.isEmpty {
+                session.finishTasksAndInvalidate()
                 let cc = (json["country_code"] as? String) ?? ""
                 let countryName = (json["country"] as? String) ?? cc
                 let isp = ((json["connection"] as? [String: Any])?["isp"] as? String)
@@ -128,7 +390,6 @@ enum NetworkChecker {
         }.resume()
     }
 
-    /// Parses `subscription-userinfo: upload=123; download=456; total=789; expire=1700000000`
     static func parseQuotaHeader(_ raw: String?) -> SubscriptionQuota? {
         guard let raw = raw, !raw.isEmpty else { return nil }
         var upload: UInt64?
@@ -153,7 +414,6 @@ enum NetworkChecker {
         return SubscriptionQuota(upload: upload, download: download, total: total, expireEpoch: expire)
     }
 
-    /// Extracts subscription title from `profile-title` header (supports `base64:...`) or URL host.
     private static func extractSuggestedSubName(from response: HTTPURLResponse?, fallbackUrl: URL) -> String {
         if let rawTitle = response?.value(forHTTPHeaderField: "profile-title")?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawTitle.isEmpty {
@@ -171,8 +431,6 @@ enum NetworkChecker {
         return fallbackUrl.host ?? "Gói Sub"
     }
 
-    /// Parses raw subscription text (plaintext share links, base64 share links, OR Clash/Mihomo YAML `proxies:`)
-    /// into `[SavedProxyProfile]`, stamping optional `subscriptionId` and `groupName`.
     static func parseSubscriptionText(
         _ rawText: String,
         subscriptionId: UUID? = nil,
@@ -191,7 +449,6 @@ enum NetworkChecker {
             }
         }
 
-        // 1. Direct Clash / Mihomo YAML
         if ClashYamlParser.looksLikeClashYaml(trimmed) {
             let clashProfiles = ClashYamlParser.parseProxies(from: trimmed)
             if !clashProfiles.isEmpty {
@@ -199,7 +456,6 @@ enum NetworkChecker {
             }
         }
 
-        // 2. Base64-encoded subscription (could decode to share links OR Clash YAML)
         let decodedText: String
         if !trimmed.contains("://"),
            let b64Data = NetworkDiagnostics.decodeBase64Flexible(trimmed),
@@ -215,7 +471,6 @@ enum NetworkChecker {
             decodedText = trimmed
         }
 
-        // 3. Line-by-line URI list
         var results: [SavedProxyProfile] = []
         var seenRaw = Set<String>()
         for line in decodedText.components(separatedBy: .newlines) {
@@ -240,8 +495,6 @@ enum NetworkChecker {
         return results
     }
 
-    /// Fetches a V2Ray / Happ / Shadowrocket / Clash YAML subscription URL,
-    /// automatically falling back to Clash.Meta User-Agent if the server only serves Clash configs.
     static func importSubscription(
         urlString: String,
         subscriptionId: UUID? = nil,
@@ -266,10 +519,12 @@ enum NetworkChecker {
 
             session.dataTask(with: req) { data, response, error in
                 if let error = error {
+                    session.finishTasksAndInvalidate()
                     DispatchQueue.main.async { completion(.failure(error)) }
                     return
                 }
                 guard let data = data, let rawText = String(data: data, encoding: .utf8) else {
+                    session.finishTasksAndInvalidate()
                     DispatchQueue.main.async { completion(.failure(URLError(.cannotDecodeContentData))) }
                     return
                 }
@@ -281,11 +536,11 @@ enum NetworkChecker {
                 let results = parseSubscriptionText(rawText, subscriptionId: subscriptionId, groupName: finalName)
 
                 if results.isEmpty && allowClashRetry {
-                    // Retry once with Clash.Meta UA for panels that reject v2rayN UA
-                    performFetch(userAgent: "clash.meta/1.18 Proxyan-iOS/5.1", allowClashRetry: false)
+                    performFetch(userAgent: "clash.meta/1.18 Proxyan-iOS/5.2", allowClashRetry: false)
                     return
                 }
 
+                session.finishTasksAndInvalidate()
                 DispatchQueue.main.async {
                     if results.isEmpty {
                         completion(.failure(NSError(
@@ -304,6 +559,6 @@ enum NetworkChecker {
             }.resume()
         }
 
-        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.1", allowClashRetry: true)
+        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.2", allowClashRetry: true)
     }
 }

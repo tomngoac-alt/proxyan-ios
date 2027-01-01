@@ -34,6 +34,16 @@ final class VPNManager: ObservableObject {
     @Published var ipCheckError: String?
     @Published var autoCheckIpOnConnect: Bool = true
 
+    // User-triggered Mini Speedtest & Service Unlock state
+    @Published var isRunningSpeedtest: Bool = false
+    @Published var speedtestMbps: Double?
+    @Published var speedtestBytesPerSec: UInt64 = 0
+    @Published var speedtestProgress: Double = 0
+    @Published var speedtestError: String?
+
+    @Published var isCheckingServices: Bool = false
+    @Published var serviceResults: [ServiceCheckItem] = []
+
     @Published var errorMessage: String?
     @Published var infoBanner: String?
     @Published var lastDisconnectReason: String = "Không có"
@@ -54,6 +64,7 @@ final class VPNManager: ObservableObject {
     private var pendingReconnectConfig: ProxyConfigModel?
     private var reconnectFallbackWork: DispatchWorkItem?
     private var ipRetryWork: DispatchWorkItem?
+    private let speedTester = DownloadSpeedTester()
 
     init() {
         loadManager()
@@ -105,7 +116,6 @@ final class VPNManager: ObservableObject {
                     self.inspectLastDisconnectError(conn)
                 }
 
-                // Perform immediate reconnect when switching servers or applying new rules
                 if newStatus == .disconnected, let pending = self.pendingReconnectConfig {
                     self.pendingReconnectConfig = nil
                     self.reconnectFallbackWork?.cancel()
@@ -124,6 +134,7 @@ final class VPNManager: ObservableObject {
         }
         reconnectFallbackWork?.cancel()
         ipRetryWork?.cancel()
+        speedTester.cancel()
         stopStatsPolling()
     }
 
@@ -304,6 +315,54 @@ final class VPNManager: ObservableObject {
         }
     }
 
+    // MARK: - Mini Speedtest & Service Unlock Checks
+
+    func toggleSpeedtest() {
+        if isRunningSpeedtest {
+            speedTester.cancel()
+            isRunningSpeedtest = false
+            return
+        }
+        isRunningSpeedtest = true
+        speedtestError = nil
+        speedtestMbps = 0
+        speedtestBytesPerSec = 0
+        speedtestProgress = 0.05
+
+        speedTester.start(
+            onProgress: { [weak self] mbps, bps, prog in
+                guard let self = self, self.isRunningSpeedtest else { return }
+                self.speedtestMbps = mbps
+                self.speedtestBytesPerSec = bps
+                self.speedtestProgress = prog
+            },
+            onCompletion: { [weak self] result in
+                guard let self = self else { return }
+                self.isRunningSpeedtest = false
+                switch result {
+                case .success(let res):
+                    self.speedtestMbps = res.mbps
+                    self.speedtestBytesPerSec = res.bytesPerSec
+                    self.speedtestProgress = 1.0
+                case .failure(let err):
+                    self.speedtestError = err.localizedDescription
+                }
+            }
+        )
+    }
+
+    func runServiceUnlockCheck() {
+        guard !isCheckingServices else { return }
+        isCheckingServices = true
+        NetworkChecker.checkPopularServices { [weak self] items in
+            guard let self = self else { return }
+            self.isCheckingServices = false
+            self.serviceResults = items
+        }
+    }
+
+    // MARK: - Ping & Auto-Select Best Node (Applies active Spoof SNI & TLS Fragment!)
+
     func runPing(host: String, port: Int) {
         guard !isPinging else { return }
         isPinging = true
@@ -325,10 +384,15 @@ final class VPNManager: ObservableObject {
         isPinging = true
         telemetry.activePingMs = nil
         let isXray = profile.config.protocolType.usesXrayCore && !profile.config.rawUri.isEmpty
+        let globalCfg = SharedStore.loadConfig()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if isXray {
-                let ms = XrayBridge.pingRealDelay(shareLink: profile.config.rawUri, timeoutSec: 4)
+                let ms = XrayBridge.pingRealDelay(
+                    shareLink: profile.config.rawUri,
+                    timeoutSec: 4,
+                    globalConfig: globalCfg
+                )
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.isPinging = false
@@ -366,12 +430,12 @@ final class VPNManager: ObservableObject {
             profilePings.removeValue(forKey: p.id)
         }
 
+        let globalCfg = SharedStore.loadConfig()
         let xrayItems = profiles.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
         let tcpItems = profiles.filter { !($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) }
 
         let group = DispatchGroup()
 
-        // 1. Direct TCP pings (SOCKS5 / HTTP) in parallel with bounded concurrency (run wait off main thread!)
         if !tcpItems.isEmpty {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -381,7 +445,6 @@ final class VPNManager: ObservableObject {
                     tcpGroup.enter()
                     sem.wait()
                     NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { ms in
-                        // measureTcpPing already dispatches on .main
                         self?.profilePings[item.id] = ms ?? -1
                         sem.signal()
                         tcpGroup.leave()
@@ -393,7 +456,6 @@ final class VPNManager: ObservableObject {
             }
         }
 
-        // 2. Xray nodes (VLESS/VMess/Trojan/SS/HY2/WG) in batches of 5 via official pingBatch
         if !xrayItems.isEmpty {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -403,7 +465,11 @@ final class VPNManager: ObservableObject {
                     let end = min(offset + batchSize, xrayItems.count)
                     let slice = Array(xrayItems[offset..<end])
                     let links = slice.map { $0.config.rawUri }
-                    let results = XrayBridge.pingBatch(shareLinks: links, timeoutSec: 4)
+                    let results = XrayBridge.pingBatch(
+                        shareLinks: links,
+                        timeoutSec: 4,
+                        globalConfig: globalCfg
+                    )
                     DispatchQueue.main.async {
                         guard let self = self else { return }
                         for (i, item) in slice.enumerated() {
@@ -426,7 +492,6 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    /// Picks the lowest-latency healthy node from `profiles` (measuring pings first if none cached).
     func autoSelectBestNode(
         from profiles: [SavedProxyProfile],
         onSelected: @escaping (SavedProxyProfile, Int) -> Void
