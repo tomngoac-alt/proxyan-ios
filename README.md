@@ -1,23 +1,35 @@
-# Proxyan Client iOS v2.0 Pro (TrollStore)
+# Proxyan Client v5.3 — iOS (TrollStore) & Android (APK)
 
-Ứng dụng iPhone (iOS 14.0+) kết nối toàn máy qua proxy **Proxyan** đang phát từ điện thoại Android.
+Ứng dụng VPN/Proxy đa nền tảng (**iOS** dùng SwiftUI + NetworkExtension + libXray + Tun2SocksKit; **Android** dùng Kotlin + VpnService TUN + libXray.aar v26.12.31). Hỗ trợ đầy đủ các giao thức Xray-core, kết nối SOCKS5/HTTP proxy, định tuyến thông minh, Magic V2Ray Spoof SNI & Anti-DPI Fragment, Clash YAML/Subscription, QR, Speedtest, kiểm tra chặn dịch vụ, sao lưu JSON và phím tắt `proxyan://`.
 
-## Tổng hợp toàn bộ tính năng v2.0 Pro
-1. **2 chế độ kết nối linh hoạt**:
-   - **SOCKS5 Full-Tunnel (Toàn máy TCP + UDP)**: dùng lõi C `hev-socks5-tunnel` (`Tun2SocksKit`) đẩy 100% trình duyệt, YouTube, TikTok, Discord, game online và DNS UDP qua Proxyan `:1080`, chỉ tốn **~2–4 MB RAM** trong `NEPacketTunnelProvider` (không bị iOS jetsam giết trên iPhone cũ).
-   - **HTTP / HTTPS Proxy (Siêu nhẹ)**: dùng `NEProxySettings` tích hợp sẵn của iOS (~0 MB RAM) cho cổng `:8080`, kèm danh sách bỏ qua tên miền (`captive.apple.com, *.local`).
-2. **🔍 Tự tìm IP Android Hotspot (Auto-Detect Gateway)**:
-   - Tự quét card Wi-Fi `en0` của iPhone để điền đúng IP máy Android phát mạng (ví dụ `192.168.43.1`, `192.168.184.1`... kể cả trên Android 11+ tự nhảy IP ngẫu nhiên mỗi lần bật Hotspot!).
-   - Tự động loại trừ đúng dải mạng Hotspot hiện tại và mạng LAN nội bộ ra khỏi TUN để **không bao giờ bị vòng lặp mạng (routing loop)**.
-3. **⚡ Đo Ping TCP (`ms`) & Khung kiểm tra IP hiện tại (kiểu VPSTTT)**:
-   - Bấm **⚡ Đo Ping** để kiểm tra độ trễ kết nối tới máy Android trước và trong khi nối.
-   - Tự động kiểm tra và hiển thị **IP công cộng + Quốc gia + Nhà mạng/VPN** ngay sau khi kết nối thành công.
-4. **Quản lý nhiều Hồ sơ Proxy & Nhập/Xuất Link 1 chạm**:
-   - Lưu danh sách nhiều máy chủ proxy, đổi nhanh 1 chạm.
-   - **📋 Dán link** (`socks5://user:pass@ip:port#Tên` hoặc `http://...`) từ Clipboard và **📤 Copy link** để chia sẻ/sao lưu.
-5. **Tối ưu & Theo dõi chuyên sâu (Dark OLED v2.0)**:
-   - Hiển thị **Tốc độ ↑↓ realtime**, **Đồng hồ đếm thời gian kết nối (`00:00:00`)**, **Mức RAM app đang dùng (`MB`)**.
-   - Lưu bền vững **Phiên này** & **Tổng MB/GB đã dùng** + **Nhật ký hoạt động** qua App Group (cài đè bản mới không mất).
-   - Tùy chọn **VPN On-Demand (Tự giữ kết nối khi khóa màn hình)** (tự tắt On-Demand sạch sẽ khi bấm Ngắt kết nối).
-6. **Xuất tự động cả `.ipa` và `.tipa` chuẩn TrollStore**:
-   - Tự ký ad-hoc bằng `ldid` kèm entitlements `packet-tunnel-provider` + `application-groups` cho mọi framework, `.appex` và `.app`, đồng thời tự tạo **GitHub Release** tải trực tiếp trên Safari iPhone mở thẳng vào TrollStore.
+## Tải về (bản phát hành hợp nhất v5.3)
+
+Tải cả 2 nền tảng tại cùng 1 trang Release:
+- **GitHub Releases**: https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3
+- **iOS**: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (iOS 15.0+ arm64, cài qua TrollStore)
+- **Android**: `ProxyanClient-Android.apk` (Android 7.0+, arm64-v8a + armeabi-v7a, đã ký sẵn release key)
+
+## Tính năng chính
+
+1. **Kết nối đa giao thức**:
+   - Xray-core (VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / WireGuard) và SOCKS5 / HTTP qua TUN toàn máy (IPv4 + IPv6).
+   - HTTP proxy hệ thống siêu nhẹ trên iOS (`NEProxySettings`).
+2. **Định tuyến & Tối ưu**:
+   - Toàn cục hoặc Bỏ qua VN (Web `.vn`, ngân hàng VN, Zalo, VNeID, MoMo đi trực tiếp).
+   - Bỏ qua LAN, chặn quảng cáo, chặn cập nhật iOS/Android, DNS DoH, tinh chỉnh MTU/UDP, tự kết nối lại sau khởi động.
+3. **Magic V2Ray (Spoof SNI & FinalMask Anti-DPI Fragment)**:
+   - Spoof SNI Tự động & Tùy chỉnh kèm preset, `verifyPeerCertByName`, đọc `?spoof=` & `?fm=` từ link.
+   - Phân mảnh TCP chống DPI (`finalmask.tcp.fragment`): Magic Chuẩn / Cắt sâu SNI / Nhẹ, kèm thẻ bật nhanh ngay tab Cài đặt.
+4. **Quản lý máy chủ & Gói Subscription**:
+   - Nhập Clash YAML / V2Ray / Base64, tự làm mới ngầm mỗi 12 giờ, hiển thị hạn mức gói.
+   - Quét QR Camera/ảnh, dán link, ghim máy chủ, dọn node chết, tự chọn node nhanh nhất, đo ping từng node / tất cả.
+5. **Công cụ mạng & Tiện ích**:
+   - Speedtest đo tốc độ mạng, kiểm tra chặn Google/YouTube/TikTok/ChatGPT/Telegram, IP công khai + cờ quốc gia.
+   - Sao lưu/khôi phục JSON (file & clipboard), phím tắt URL scheme `proxyan://`, nhật ký hoạt động, tự kiểm tra cập nhật bản mới.
+
+## Cấu trúc dự án & Build tự động
+
+- `.github/workflows/build-ipa.yml`: 3 job trên GitHub Actions (`build-ipa` trên macOS + `build-apk` trên Ubuntu JDK 17/Gradle 8.7) gom chung vào 1 release `v5.3`.
+- iOS: `project.yml` (XcodeGen, iOS 15.0), `Shared/`, `PacketTunnel/`, `ProxyanClient/` — tải `libXray` static iOS và ký ad-hoc với entitlements TrollStore + `packet-tunnel-provider`.
+- Android: `android/` (`com.proxyan.client`, minSdk 24, target/compileSdk 34, ký bằng `android/app/proxyan-release.jks`) — tự tải `libXray.aar` v26.12.31 trong CI.
+- Lịch sử chi tiết nâng cấp: xem `project_full_history.json` và `project_state.json`.

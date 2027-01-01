@@ -19,7 +19,8 @@
     "iOS v5.2.1: thẻ bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong tab Cài đặt",
     "Android v5.3 (bản đầu tiên): dựng trọn dự án Kotlin Gradle, VpnService TUN + libXray.aar v26.12.31, đầy đủ tính năng ngang iOS (8 giao thức, Magic V2Ray Spoof SNI & Anti-DPI Fragment, Clash/Sub, QR camera/ảnh, Speedtest, service check, Public IP, backup JSON, shortcuts proxyan://, auto update, Boot on-demand)",
     "iOS v5.3 (build 11) nâng version đồng bộ; workflow 3 job build song song iOS + Android và gom 1 release duy nhất",
-    "Build v5.3 thành công (run 53122979199, commit b5b8d134): release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3 gồm ProxyanClient-TrollStore.ipa (23.98 MB), .tipa (23.98 MB), ProxyanClient-Android.apk (71.96 MB); đã tải về và kiểm tra (APK: AndroidManifest/classes.dex/resources.arsc + libgojni.so arm64-v8a & armeabi-v7a, có APK Sig Block v2/v3; IPA: version 5.3 build 11, NSExtension + libXray đầy đủ)"
+    "Build v5.3 thành công (run 53122979199, commit b5b8d134): release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3 gồm ProxyanClient-TrollStore.ipa (23.98 MB), .tipa (23.98 MB), ProxyanClient-Android.apk (71.96 MB); đã tải về và kiểm tra (APK: AndroidManifest/classes.dex/resources.arsc + libgojni.so arm64-v8a & armeabi-v7a, có APK Sig Block v2/v3; IPA: version 5.3 build 11, NSExtension + libXray đầy đủ)",
+    "Đồng bộ tài liệu README.md và project_full_history.json lên v5.3 (cả iOS + Android)"
   ],
   "current_task": {
     "working_on": "Bàn giao bản phát hành hợp nhất v5.3 cho iOS (TrollStore) và Android (APK) từ 1 link duy nhất",

@@ -1,7 +1,7 @@
 {
   "title": "Proxyan – Toàn bộ lịch sử dự án (Android → iPhone)",
-  "generated_at": "2027-01-01T13:45+07:00",
-  "owner_goal": "Một hệ thống chia sẻ mạng/VPN: máy Android bật VPN rồi phát lại qua Hotspot dưới dạng proxy (SOCKS5/HTTP) giống Every Proxy; iPhone (TrollStore) cài app client để kết nối vào proxy đó và cũng dùng được các node VLESS/VMess/Trojan/SS như Happ/v2RayTun/Shadowrocket.",
+  "generated_at": "2027-01-01T17:10+07:00",
+  "owner_goal": "Một hệ thống chia sẻ mạng/VPN: máy Android bật VPN rồi phát lại qua Hotspot dưới dạng proxy (SOCKS5/HTTP) giống Every Proxy; iPhone (TrollStore) và Android (APK) cài app client Proxyan để kết nối vào proxy đó và dùng đầy đủ các node VLESS/VMess/Trojan/SS/HY2/WG như Happ/v2RayTun/Shadowrocket.",
 
   "phase_1_android_app": {
     "period": "2026-12-29",
@@ -39,40 +39,36 @@
     "period": "2027-01-01",
     "project_root": "G:/app kết nối proxy iphone",
     "device": "iPhone 7 Plus, iOS 15.8.8, có TrollStore",
-    "goal": "App CLIENT kết nối vào proxy của Proxyan Android (không phát proxy), xuất .ipa cài qua TrollStore, sau đó nâng cấp thành app VPN đầy đủ như Happ/v2RayTun/Shadowrocket.",
+    "goal": "App CLIENT kết nối vào proxy của Proxyan Android hoặc các node đa giao thức (VLESS/VMess/Trojan/SS/HY2/WG), xuất .ipa/.tipa cài qua TrollStore.",
     "tech": "SwiftUI, NetworkExtension (NEPacketTunnelProvider), XTLS/libXray v26.12.31 (Xray-core, static libXray.a qua CGoInvoke apiVersion 3), Tun2SocksKit (hev-socks5-tunnel, pin commit 40ec5b39c22d9a8487cf33536ed50e4ac396d266), XcodeGen, GitHub Actions macOS build.",
     "github": {
       "repo": "https://github.com/tomngoac-alt/proxyan-ios",
-      "latest_release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.0",
+      "latest_release": "https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3",
       "actions": "https://github.com/tomngoac-alt/proxyan-ios/actions",
       "gh_cli": "C:/Users/APC/.gemini/config/plugins/github/skills/github/scripts/gh.cmd",
-      "upload_script": "C:/Users/APC/.gemini/antigravity/brain/d4429bbc-2787-417c-aa32-9b5d11c6989d/scratch/upload_to_github.py"
+      "upload_script": "C:/Users/APC/.gemini/antigravity/brain/24ff501d-0022-4141-9aa0-445eecbaebc1/scratch/upload_to_github.py"
     },
     "ipa_output": [
-      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.ipa (v5.0, ~24.7 MB)",
-      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.tipa (v5.0, cùng nội dung)"
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.ipa (v5.3 build 11, ~23.98 MB)",
+      "G:/app kết nối proxy iphone/ProxyanClient-TrollStore.tipa (v5.3 build 11, ~23.98 MB)",
+      "G:/app kết nối proxy iphone/ProxyanClient-Android.apk (v5.3 versionCode 11, ~71.96 MB, arm64-v8a + armeabi-v7a)"
     ],
     "files": {
-      "G:/app kết nối proxy iphone/project.yml": "XcodeGen spec (iOS 15.0, v5.0 build 7, link libXray.a, Tun2SocksKit)",
-      "G:/app kết nối proxy iphone/.github/workflows/build-ipa.yml": "Build unsigned → kiểm tra NSExtension → ad-hoc codesign có entitlements → đóng gói .ipa/.tipa → release",
-      "G:/app kết nối proxy iphone/README.md": "Hướng dẫn dự án",
-      "G:/app kết nối proxy iphone/scripts/generate_icon.py": "Sinh icon 1024",
-      "G:/app kết nối proxy iphone/Shared/ProxyProfile.swift": "Model cấu hình, parser link, chẩn đoán mạng, SharedStore (App Group)",
-      "G:/app kết nối proxy iphone/Shared/XrayBridge.swift": "Cầu nối libXray: tạo config Xray, chạy/dừng, pingBatch",
+      "G:/app kết nối proxy iphone/project.yml": "XcodeGen spec (iOS 15.0, v5.3 build 11, link libXray.a, Tun2SocksKit)",
+      "G:/app kết nối proxy iphone/.github/workflows/build-ipa.yml": "3 job: build-ipa (macOS) + build-apk (Ubuntu JDK17/Gradle 8.7/libXray.aar) + publish-release (gom IPA/TIPA + APK vào release v5.3)",
+      "G:/app kết nối proxy iphone/Shared/ProxyProfile.swift": "Model cấu hình, parser link, Magic DPI fields, chẩn đoán mạng, SharedStore (App Group)",
+      "G:/app kết nối proxy iphone/Shared/XrayBridge.swift": "Cầu nối libXray: tạo config Xray, Magic V2Ray Spoof SNI + FinalMask Fragment, chạy/dừng, pingBatch",
       "G:/app kết nối proxy iphone/PacketTunnel/PacketTunnelProvider.swift": "Extension VPN: HTTP/SOCKS5/Xray, TUN IPv4+IPv6, thống kê",
-      "G:/app kết nối proxy iphone/PacketTunnel/Info.plist": "NSExtension packet-tunnel",
-      "G:/app kết nối proxy iphone/PacketTunnel/PacketTunnel.entitlements": "TROLLTROLL + packet-tunnel-provider + App Group",
-      "G:/app kết nối proxy iphone/ProxyanClient/ProxyanClientApp.swift": "Entry SwiftUI",
-      "G:/app kết nối proxy iphone/ProxyanClient/ContentView.swift": "3 tab: Trang chủ / Quy tắc / Cài đặt, editor, Subscription",
+      "G:/app kết nối proxy iphone/ProxyanClient/ContentView.swift": "3 tab: Trang chủ / Quy tắc / Cài đặt, editor, Subscription, thẻ bật nhanh Magic V2Ray",
       "G:/app kết nối proxy iphone/ProxyanClient/VPNManager.swift": "Quản lý VPN, TelemetryModel, ping, kiểm tra IP",
-      "G:/app kết nối proxy iphone/ProxyanClient/NetworkChecker.swift": "TCP ping, IP công khai, import Subscription",
-      "G:/app kết nối proxy iphone/ProxyanClient/UpdateChecker.swift": "Tự kiểm tra bản mới + cài qua TrollStore",
-      "G:/app kết nối proxy iphone/ProxyanClient/QRScannerView.swift": "Quét QR",
-      "G:/app kết nối proxy iphone/ProxyanClient/Info.plist": "Info app (camera, local network, ATS)",
-      "G:/app kết nối proxy iphone/ProxyanClient/ProxyanClient.entitlements": "TROLLTROLL + packet-tunnel-provider + App Group",
-      "G:/app kết nối proxy iphone/ProxyanClient/Assets.xcassets/": "AppIcon",
-      "G:/app kết nối proxy iphone/project_state.json": "Trạng thái ngắn gọn hiện tại",
-      "G:/app kết nối proxy iphone/project_full_history.json": "File này – lịch sử đầy đủ"
+      "G:/app kết nối proxy iphone/ProxyanClient/NetworkChecker.swift": "TCP ping, IP công khai, import Subscription Clash YAML/V2Ray",
+      "G:/app kết nối proxy iphone/ProxyanClient/UpdateChecker.swift": "Tự kiểm tra bản mới (fallback 5.3) + cài qua TrollStore",
+      "G:/app kết nối proxy iphone/android/app/build.gradle.kts": "Android com.proxyan.client, minSdk 24, target/compileSdk 34, v5.3 versionCode 11, ký proxyan-release.jks, libXray.aar + zxing",
+      "G:/app kết nối proxy iphone/android/app/src/main/java/com/proxyan/client/XrayBridge.kt": "Cầu nối LibXray apiVersion 3, TUN inbound (xray.tun.fd), dialer protect, Magic V2Ray Spoof SNI & FinalMask Fragment, pingBatch",
+      "G:/app kết nối proxy iphone/android/app/src/main/java/com/proxyan/client/ProxyVpnService.kt": "VpnService TUN 10.10.10.2/30 + IPv6 fd00::1/126, foreground notification, TrafficStats, BootReceiver onDemand",
+      "G:/app kết nối proxy iphone/android/app/src/main/java/com/proxyan/client/MainActivity.kt + HomeTab.kt + RoutingTab.kt + SettingsTab.kt": "Giao diện 3 tab đầy đủ tính năng ngang iOS",
+      "G:/app kết nối proxy iphone/project_full_history.json": "File này – lịch sử đầy đủ",
+      "G:/app kết nối proxy iphone/project_state.json": "Trạng thái ngắn gọn hiện tại"
     },
     "versions": [
       "v1.x/v2.0 Pro: SOCKS5 full-tunnel (Tun2SocksKit) + HTTP (NEProxySettings), giao diện đồng bộ bản Android, tổng MB, log",
@@ -80,14 +76,18 @@
       "v3.x: sửa tunnel không bật trên iOS 15.8.8 (NSExtension bị xóa; tunnelRemoteAddress phải là '127.0.0.1')",
       "v4.0: tích hợp Xray-core (VLESS/VMess/Trojan/SS), giao diện 3 tab kiểu Shadowrocket, QR, Subscription, ping thật",
       "v4.1: giảm lag (buffer, GC, LazyVStack, poll chỉ khi mở app) + tự cập nhật .ipa",
-      "v5.0: audit toàn bộ – chống DNS loop, IPv6 dual-stack, sửa UDP Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa chống race, ping theo lô, thêm Hysteria2/WireGuard, AdBlock, tìm kiếm/sắp xếp, xác nhận xóa, hạn mức Subscription"
+      "v5.0: audit toàn bộ – chống DNS loop, IPv6 dual-stack, sửa UDP Xray, giới hạn session chống jetsam, tách telemetry chống lag UI, khóa chống race, ping theo lô, thêm Hysteria2/WireGuard, AdBlock, tìm kiếm/sắp xếp, xác nhận xóa, hạn mức Subscription",
+      "v5.1: Bypass VN + Clash YAML Multi-Sub + Network Handover (KVO) + AdBlock VN + QR ảnh + Magic V2Ray Spoof SNI & FinalMask Fragment + Speedtest + kiểm tra dịch vụ + backup JSON + phím tắt proxyan://",
+      "v5.2 / v5.2.1: ghim/dọn node, sắp xếp/tìm kiếm nâng cao, thẻ bật nhanh Spoof SNI & Chống DPI Magic V2Ray ngay trong tab Cài đặt, cải thiện ổn định ban đêm",
+      "v5.3: bản phát hành hợp nhất iOS (build 11) + Android APK (Kotlin + VpnService TUN + libXray.aar v26.12.31) trong 1 release duy nhất"
     ],
     "build_errors_fixed": [
       "macos-14-arm64 runner không hỗ trợ → dùng macos-latest",
       "Checksum SPM Tun2SocksKit lệch (tag 5.20.0 bị đổi) → pin commit",
       "Trùng khai báo trong ProxyProfile.swift",
       "Trùng include/module.modulemap giữa LibXray và HevSocks5Tunnel → link libXray.a tĩnh",
-      "v5.0: NEDNSSettings.protocol không tồn tại → dùng NEDNSOverTLSSettings; URLResponse.value → ép HTTPURLResponse; sessionQueue private; thiếu try? khi sendProviderMessage"
+      "v5.0: NEDNSSettings.protocol không tồn tại → dùng NEDNSOverTLSSettings; URLResponse.value → ép HTTPURLResponse; sessionQueue private; thiếu try? khi sendProviderMessage",
+      "v5.3 run 53122499675: lỗi biên dịch Kotlin ở MainActivity.kt / NetworkChecker.kt / QrHelper.kt → sửa và build lại thành công ở run 53122979199"
     ]
   },
 
@@ -99,16 +99,17 @@
   ],
 
   "current_status": {
-    "done": "v5.0 build thành công (run 53101559210), IPA/TIPA đã tải về và kiểm tra có NSExtension, version 5.0 build 7",
-    "not_yet_verified": "Chưa test trên iPhone 7 Plus thật: DNS bootstrap/DoH, IPv6, AdBlock, Hysteria2/WireGuard, RAM tunnel",
-    "known_limits": "Chưa hỗ trợ Subscription Clash YAML; chế độ HTTP không có số liệu tốc độ"
+    "done": "v5.3 build thành công (run 53122979199, commit b5b8d134); release https://github.com/tomngoac-alt/proxyan-ios/releases/tag/v5.3 gồm ProxyanClient-TrollStore.ipa, .tipa và ProxyanClient-Android.apk đã tải về thư mục gốc và kiểm tra cấu trúc/chữ ký.",
+    "not_yet_verified": "Chưa test thực tế trên điện thoại Android thật và iPhone 7 Plus (mới xác minh build + cấu trúc file).",
+    "known_limits": "Android: TUN dùng libXray Go (xray.tun.fd) + dialer protect cần kiểm thực tế trên từng ROM (Xiaomi/Oppo pin optimization). iOS: chế độ HTTP không có thống kê tốc độ."
   },
 
   "next_steps": [
-    "Cài ProxyanClient-TrollStore.tipa qua TrollStore, test SOCKS5 tới Android và 1 node VLESS/VMess",
-    "Nếu lỗi: copy Nhật ký ở tab Cài đặt gửi lại để sửa, chạy upload_to_github.py rồi theo dõi build",
-    "Theo dõi RAM tunnel ở trang chủ (nên dưới ~45 MB)"
+    "Cài ProxyanClient-Android.apk lên điện thoại Android, cấp quyền VPN, test kết nối SOCKS5/HTTP & VLESS/VMess, Spoof SNI + Fragment",
+    "Test nhập Clash YAML/Sub tự động 12h, QR camera/ảnh, Speedtest, kiểm tra dịch vụ, sao lưu JSON, phím tắt proxyan://",
+    "Cài ProxyanClient-TrollStore.tipa v5.3 lên iPhone 7 Plus để đồng bộ version và test lại cùng tính năng",
+    "Nếu có lỗi thực tế: gửi log (tab Cài đặt → Copy nhật ký), sửa rồi chạy scratch/upload_to_github.py (đặt SKIP_CI=1 khi chỉ cập nhật tài liệu/state)"
   ],
 
-  "rules": "Trả lời tiếng Việt. iOS 15.0; tunnelRemoteAddress luôn '127.0.0.1'; giữ entitlements TROLLTROLL + ad-hoc codesign; không dùng info:/entitlements: trong project.yml; không link cùng lúc 2 xcframework; dữ liệu chung qua App Group group.com.proxyan.client; mọi CGoInvoke qua XrayBridge (có khóa); @Published chỉ cập nhật trên main thread; tăng version ở project.yml + 2 Info.plist + tag trong build-ipa.yml khi phát hành. Android: giữ siêu nhẹ, minSdk 26, không thêm thư viện nặng."
+  "rules": "Trả lời tiếng Việt. iOS 15.0; tunnelRemoteAddress luôn '127.0.0.1'; giữ entitlements TROLLTROLL + ad-hoc codesign; không dùng info:/entitlements: trong project.yml; không link cùng lúc 2 xcframework; dữ liệu chung qua App Group group.com.proxyan.client; mọi CGoInvoke qua XrayBridge (có khóa); @Published chỉ cập nhật trên main thread; tăng version ở project.yml + 2 Info.plist + build.gradle.kts + tag trong build-ipa.yml khi phát hành. Android: giữ keystore proxyan-release.jks, không commit libXray.aar; khi chỉ đẩy tài liệu/project_state dùng commit [skip ci]."
 }
