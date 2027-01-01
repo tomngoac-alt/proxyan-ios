@@ -19,20 +19,20 @@ jobs:
         run: |
           which xcodegen || brew install xcodegen
 
-      - name: Download official XTLS/libXray v26.12.31 (LibXray.xcframework)
+      - name: Download official XTLS/libXray v26.12.31 (ios-arm64 static lib + headers)
         run: |
-          mkdir -p Frameworks /tmp/libxray_dl
+          mkdir -p Frameworks/LibXray /tmp/libxray_dl
           curl -fSL "https://github.com/XTLS/libXray/releases/download/v26.12.31/libxray-apple-cgo.zip" -o /tmp/libxray_dl/libxray.zip
           unzip -q /tmp/libxray_dl/libxray.zip -d /tmp/libxray_dl/extracted
-          XC_PATH=$(find /tmp/libxray_dl/extracted -name "LibXray.xcframework" -type d | head -n 1)
-          if [ -z "$XC_PATH" ]; then
-            echo "ERROR: LibXray.xcframework not found in zip!"
-            find /tmp/libxray_dl/extracted -maxdepth 3
+          SLICE_DIR=$(find /tmp/libxray_dl/extracted -path "*/LibXray.xcframework/ios-arm64" -type d | head -n 1)
+          if [ -z "$SLICE_DIR" ]; then
+            echo "ERROR: ios-arm64 slice not found in LibXray.xcframework!"
+            find /tmp/libxray_dl/extracted -maxdepth 4
             exit 1
           fi
-          rm -rf Frameworks/LibXray.xcframework
-          mv "$XC_PATH" Frameworks/LibXray.xcframework
-          ls -la Frameworks/LibXray.xcframework
+          rm -rf Frameworks/LibXray/*
+          cp -R "$SLICE_DIR/"* Frameworks/LibXray/
+          ls -la Frameworks/LibXray Frameworks/LibXray/Headers
 
       - name: Ensure AppIcon PNG exists
         run: |

@@ -18,6 +18,19 @@ settings:
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
+    LIBRARY_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/Frameworks/LibXray"
+    SWIFT_INCLUDE_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+    HEADER_SEARCH_PATHS:
+      - "$(inherited)"
+      - "$(PROJECT_DIR)/Frameworks/LibXray/Headers"
+    OTHER_LDFLAGS:
+      - "$(inherited)"
+      - "-lXray"
+      - "-lresolv"
 
 targets:
   ProxyanClient:
@@ -43,9 +56,6 @@ targets:
     dependencies:
       - target: PacketTunnel
         embed: true
-      - framework: Frameworks/LibXray.xcframework
-        embed: false
-      - sdk: libresolv.tbd
 
   PacketTunnel:
     type: app-extension
@@ -70,6 +80,3 @@ targets:
     dependencies:
       - package: Tun2SocksKit
         product: Tun2SocksKit
-      - framework: Frameworks/LibXray.xcframework
-        embed: false
-      - sdk: libresolv.tbd
