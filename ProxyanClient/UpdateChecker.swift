@@ -13,16 +13,22 @@ final class UpdateChecker: ObservableObject {
     @Published var availableUpdate: AppUpdateInfo?
     @Published var isChecking: Bool = false
     @Published var statusText: String = ""
+    @Published var actionMessage: String = ""
 
     private let latestReleaseApi = "https://api.github.com/repos/tomngoac-alt/proxyan-ios/releases/latest"
+    private var lastSilentCheckDate: Date?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "4.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "5.0"
     }
 
     func checkForUpdates(silent: Bool = false) {
         guard !isChecking else { return }
+        if silent, let last = lastSilentCheckDate, Date().timeIntervalSince(last) < 600 {
+            return
+        }
         isChecking = true
+        lastSilentCheckDate = Date()
         if !silent {
             statusText = "Đang kiểm tra bản mới..."
         }
@@ -33,15 +39,20 @@ final class UpdateChecker: ObservableObject {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 8.0
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.setValue("Proxyan-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.isChecking = false
 
                 if let error = error {
                     if !silent { self.statusText = "Không thể kiểm tra: \(error.localizedDescription)" }
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.statusCode == 403 || http.statusCode == 429 {
+                    if !silent { self.statusText = "GitHub giới hạn tần suất, vui lòng thử lại sau ít phút." }
                     return
                 }
                 guard let data = data,
@@ -87,8 +98,13 @@ final class UpdateChecker: ObservableObject {
         let encoded = info.ipaDownloadUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? info.ipaDownloadUrl
         if let tsUrl = URL(string: "apple-magnifier://install?url=\(encoded)") {
             UIApplication.shared.open(tsUrl, options: [:]) { success in
-                if !success {
-                    self.downloadInSafari(info)
+                DispatchQueue.main.async {
+                    if success {
+                        self.actionMessage = "Đang mở TrollStore để cài v\(info.version)..."
+                    } else {
+                        self.actionMessage = "Không tìm thấy TrollStore — chuyển sang Safari tải .ipa"
+                        self.downloadInSafari(info)
+                    }
                 }
             }
         } else {
@@ -104,6 +120,12 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    func openReleasePage(_ info: AppUpdateInfo) {
+        if let page = URL(string: info.releasePageUrl) {
+            UIApplication.shared.open(page)
+        }
+    }
+
     private static func extractSemver(from tag: String) -> String {
         let clean = tag.lowercased().replacingOccurrences(of: "v", with: "")
         let parts = clean.split(separator: "-").first.map(String.init) ?? clean
@@ -113,6 +135,7 @@ final class UpdateChecker: ObservableObject {
     private static func isNewer(remote: String, current: String) -> Bool {
         let rParts = remote.split(separator: ".").compactMap { Int($0) }
         let cParts = current.split(separator: ".").compactMap { Int($0) }
+        guard !rParts.isEmpty else { return false }
         let count = max(rParts.count, cParts.count)
         for i in 0..<count {
             let rv = i < rParts.count ? rParts[i] : 0

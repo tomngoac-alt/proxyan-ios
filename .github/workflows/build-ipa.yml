@@ -135,9 +135,9 @@ jobs:
       - name: Publish Direct Download Release (IPA & TIPA)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.1
-          name: "Proxyan Client iOS v4.1 (Giảm lag iPhone 7 Plus + Tự cập nhật IPA)"
-          body: "Bản v4.1 tối ưu chống lag (GOGC=50, 32KB TCP buffer, tcpNoDelay, bỏ double-proxy, LazyVStack mượt 60fps) + Tự kiểm tra & tải cập nhật .ipa / cài 1 chạm qua TrollStore."
+          tag_name: v5.0
+          name: "Proxyan Client iOS v5.0 (Audit Toàn Bộ + Chống Lag + DNS DoH + HY2/WG)"
+          body: "Bản v5.0 nâng cấp toàn diện: sửa lỗi DNS loop bằng Bootstrap Hosts + DoH qua proxy + dns-out, hỗ trợ IPv6 dual-stack chống stall/leak, sửa lỗi UDP toggle Xray, chống crash jetsam (max-session-count 140), tách TelemetryModel riêng chống lag UI iPhone 7 Plus, ping batch 5 node/lần bằng pingBatch chính thức, thêm Hysteria2 & WireGuard, AdBlock, tìm kiếm & sắp xếp theo ping, xác nhận xóa, xem nhanh/RAM tunnel và hạn mức Subscription."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa

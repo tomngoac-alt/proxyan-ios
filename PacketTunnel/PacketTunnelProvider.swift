@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NetworkExtension
 import Tun2SocksKit
@@ -7,6 +8,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var activeConfig: ProxyConfigModel = ProxyConfigModel()
     private var xrayStarted: Bool = false
     private var tun2socksStarted: Bool = false
+    private var isStopping: Bool = false
     private var flushedUp: UInt64 = 0
     private var flushedDown: UInt64 = 0
     private var connectedAtEpoch: TimeInterval = 0
@@ -31,11 +33,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.activeConfig = cfg
         self.xrayStarted = false
         self.tun2socksStarted = false
+        self.isStopping = false
         self.flushedUp = 0
         self.flushedDown = 0
         self.connectedAtEpoch = Date().timeIntervalSince1970
 
         let host = cfg.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         guard !host.isEmpty, (1...65535).contains(cfg.port) else {
             let err = NSError(
                 domain: "com.proxyan.client",
@@ -53,10 +57,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             .filter { !$0.isEmpty }
         let finalDns = dnsList.isEmpty ? ["1.1.1.1", "8.8.8.8"] : dnsList
 
-        // 1. Pre-resolve server IPv4 addresses BEFORE bringing up TUN so outbound server traffic never loops
-        let resolvedServerIps = NetworkDiagnostics.resolveIPv4Addresses(for: host)
+        let bypassList = cfg.bypassDomains
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
 
-        // 2. If protocol uses Xray-core (VLESS / VMess / Trojan / SS), start Xray-core locally on 127.0.0.1:10808
+        // 1. Pre-resolve server IPs (IPv4 + IPv6) BEFORE bringing up TUN so outbound proxy traffic never loops.
+        // This also acts as DNS bootstrap for domain-based proxy servers in Xray mode.
+        let resolved = NetworkDiagnostics.resolveIPAddresses(for: host)
+
+        // 2. If protocol uses Xray-core (VLESS / VMess / Trojan / SS / HY2 / WG), start local Xray on 127.0.0.1:10808
         if cfg.protocolType.usesXrayCore {
             guard !cfg.rawUri.isEmpty else {
                 let err = NSError(
@@ -69,12 +79,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 return
             }
 
+            let bootstrapIPs = resolved.ipv4.isEmpty ? resolved.ipv6 : resolved.ipv4
             switch XrayBridge.buildXrayConfig(
                 fromShareLink: cfg.rawUri,
                 socksPort: localXraySocksPort,
                 httpPort: localXrayHttpPort,
                 dnsServers: finalDns,
-                bypassLan: cfg.bypassLan
+                bypassLan: cfg.bypassLan,
+                bypassDomains: bypassList,
+                enableUdp: cfg.enableUdp,
+                blockAds: cfg.blockAds,
+                bootstrapHost: host,
+                bootstrapIPs: bootstrapIPs
             ) {
             case .failure(let err):
                 SharedStore.appendLog("LỖI cấu hình Xray: \(err.localizedDescription)")
@@ -87,20 +103,36 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     return
                 }
                 self.xrayStarted = true
+                // Wait until local Xray SOCKS5 port accepts connections (prevents first-request failures/lag)
+                if !Self.waitForLocalPort(port: localXraySocksPort, timeout: 1.5) {
+                    XrayBridge.stopXray()
+                    self.xrayStarted = false
+                    let err = NSError(
+                        domain: "com.proxyan.client",
+                        code: 3,
+                        userInfo: [NSLocalizedDescriptionKey: "Xray-core không mở được cổng SOCKS5 nội bộ"]
+                    )
+                    SharedStore.appendLog("LỖI: Xray không lắng nghe 127.0.0.1:\(localXraySocksPort)")
+                    completionHandler(err)
+                    return
+                }
             }
         }
 
-        // 3. CRITICAL: Always pass a numeric IP ("127.0.0.1") to tunnelRemoteAddress!
-        // Passing a domain name causes iOS 15/16 NEPacketTunnelNetworkSettings to immediately reject and fail.
+        // 3. CRITICAL: Always use numeric tunnelRemoteAddress ("127.0.0.1") for iOS 15 compatibility.
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let safeMtu = max(1280, min(cfg.mtu, 9000))
         settings.mtu = NSNumber(value: safeMtu)
 
         if cfg.protocolType == .http {
-            // Ultra-lightweight native iOS HTTP/HTTPS proxy mode (~0 MB RAM)
+            // Native iOS HTTP/HTTPS proxy mode (ultra-low RAM)
             let ipv4 = NEIPv4Settings(addresses: ["198.18.0.2"], subnetMasks: ["255.255.255.0"])
             ipv4.includedRoutes = []
             settings.ipv4Settings = ipv4
+
+            let ipv6 = NEIPv6Settings(addresses: ["fd00:198:18::2"], networkPrefixLengths: [64])
+            ipv6.includedRoutes = []
+            settings.ipv6Settings = ipv6
 
             let proxy = NEProxySettings()
             let server = NEProxyServer(address: host, port: cfg.port)
@@ -115,41 +147,50 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             proxy.httpsServer = server
             proxy.matchDomains = [""]
             proxy.excludeSimpleHostnames = true
-            let exceptions = cfg.bypassDomains
-                .split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-            if !exceptions.isEmpty {
-                proxy.exceptionList = exceptions
+            if !bypassList.isEmpty {
+                proxy.exceptionList = bypassList
             }
             settings.proxySettings = proxy
         } else {
-            // Full-Tunnel IPv4 TUN -> Tun2SocksKit (either to local Xray 127.0.0.1:10808 or direct SOCKS5 host:port)
+            // Full-Tunnel dual-stack TUN -> Tun2SocksKit (to local Xray 127.0.0.1:10808 or direct SOCKS5)
             let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
             ipv4.includedRoutes = [NEIPv4Route.default()]
 
-            var excluded: [NEIPv4Route] = [
+            var excludedV4: [NEIPv4Route] = [
                 NEIPv4Route(destinationAddress: "127.0.0.0", subnetMask: "255.0.0.0")
             ]
-            for ip in resolvedServerIps {
-                excluded.append(NEIPv4Route(destinationAddress: ip, subnetMask: "255.255.255.255"))
+            for ip in resolved.ipv4 {
+                excludedV4.append(NEIPv4Route(destinationAddress: ip, subnetMask: "255.255.255.255"))
             }
             if let wifi = NetworkDiagnostics.detectWifiSubnet() {
-                excluded.append(NEIPv4Route(destinationAddress: wifi.networkAddress, subnetMask: wifi.netmask))
+                excludedV4.append(NEIPv4Route(destinationAddress: wifi.networkAddress, subnetMask: wifi.netmask))
             }
             if cfg.bypassLan {
-                excluded.append(NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"))
-                excluded.append(NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"))
-                excluded.append(NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"))
-            } else {
-                excluded.append(NEIPv4Route(destinationAddress: "192.168.43.0", subnetMask: "255.255.255.0"))
-                excluded.append(NEIPv4Route(destinationAddress: "192.168.49.0", subnetMask: "255.255.255.0"))
+                excludedV4.append(NEIPv4Route(destinationAddress: "10.0.0.0", subnetMask: "255.0.0.0"))
+                excludedV4.append(NEIPv4Route(destinationAddress: "172.16.0.0", subnetMask: "255.240.0.0"))
+                excludedV4.append(NEIPv4Route(destinationAddress: "192.168.0.0", subnetMask: "255.255.0.0"))
             }
-            ipv4.excludedRoutes = excluded
+            ipv4.excludedRoutes = excludedV4
             settings.ipv4Settings = ipv4
 
+            // Dual-stack IPv6 TUN prevents Happy Eyeballs stalls (300ms+) and blocks IPv6 leaks on iOS 15
+            let ipv6 = NEIPv6Settings(addresses: ["fd00:198:18::1"], networkPrefixLengths: [64])
+            ipv6.includedRoutes = [NEIPv6Route.default()]
+            var excludedV6: [NEIPv6Route] = [
+                NEIPv6Route(destinationAddress: "::1", networkPrefixLength: 128)
+            ]
+            for ip6 in resolved.ipv6 {
+                excludedV6.append(NEIPv6Route(destinationAddress: ip6, networkPrefixLength: 128))
+            }
+            ipv6.excludedRoutes = excludedV6
+            settings.ipv6Settings = ipv6
+
+            // For direct SOCKS5 with UDP disabled, use DoT (.tls) on public resolvers so DNS doesn't break without UDP
             let dns = NEDNSSettings(servers: finalDns)
             dns.matchDomains = [""]
+            if !cfg.protocolType.usesXrayCore && !cfg.enableUdp && Self.allServersSupportDoT(finalDns) {
+                dns.protocol = .tls
+            }
             settings.dnsSettings = dns
         }
 
@@ -170,21 +211,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let targetPort = self.xrayStarted ? self.localXraySocksPort : cfg.port
                 let user = self.xrayStarted ? "" : cfg.username
                 let pass = self.xrayStarted ? "" : cfg.password
+                // CRITICAL: local Xray SOCKS5 inbound requires standard RFC 1928 UDP_IN_UDP ('udp')
+                let effectiveUdp = self.xrayStarted ? true : cfg.enableUdp
 
                 let yaml = self.buildHevSocks5Yaml(
                     host: targetHost,
                     port: targetPort,
                     user: user,
                     pass: pass,
-                    enableUdp: cfg.enableUdp,
+                    enableUdp: effectiveUdp,
                     mtu: safeMtu
                 )
                 self.tun2socksStarted = true
-                Socks5Tunnel.run(withConfig: .string(content: yaml)) { code in
-                    SharedStore.appendLog("Tun2Socks dừng (code \(code))")
+                Socks5Tunnel.run(withConfig: .string(content: yaml)) { [weak self] code in
+                    let wasStopping = self?.isStopping ?? false
+                    SharedStore.appendLog(wasStopping ? "Tun2Socks đã dừng sạch (code \(code))" : "LỖI/Dừng Tun2Socks (code \(code))")
+                    if !wasStopping && code != 0 {
+                        self?.tun2socksStarted = false
+                    }
                 }
                 self.startTrafficFlushTimer()
-                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) → \(host):\(cfg.port)")
+                SharedStore.appendLog("KẾT NỐI \(cfg.protocolType.badge) → \(host):\(cfg.port) (IPv4:\(resolved.ipv4.count), IPv6:\(resolved.ipv6.count))")
             } else {
                 SharedStore.appendLog("KẾT NỐI HTTP → \(host):\(cfg.port)")
             }
@@ -194,6 +241,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        isStopping = true
         flushTimer?.cancel()
         flushTimer = nil
         if tun2socksStarted {
@@ -215,16 +263,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         if req == "stats" {
-            let st = tun2socksStarted ? Socks5Tunnel.stats : nil
+            let st = (tun2socksStarted && activeConfig.protocolType != .http) ? Socks5Tunnel.stats : nil
             let payload = TunnelStatsPayload(
                 bytesUp: UInt64(max(0, st?.up.bytes ?? 0)),
                 bytesDown: UInt64(max(0, st?.down.bytes ?? 0)),
                 packetsUp: UInt64(max(0, st?.up.packets ?? 0)),
                 packetsDown: UInt64(max(0, st?.down.packets ?? 0)),
-                connectedAtEpoch: connectedAtEpoch
+                connectedAtEpoch: connectedAtEpoch,
+                statsSupported: activeConfig.protocolType != .http,
+                tunnelRamMB: SharedStore.currentRamMB()
             )
             let data = try? JSONEncoder().encode(payload)
             completionHandler?(data)
+            return
+        }
+        if req == "reset_connections" {
+            if xrayStarted {
+                XrayBridge.resetConnections()
+            }
+            SharedStore.appendLog("Đã reset toàn bộ kết nối & cache")
+            completionHandler?("ok".data(using: .utf8))
             return
         }
         completionHandler?(nil)
@@ -239,12 +297,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         mtu: Int
     ) -> String {
         let udpMode = enableUdp ? "udp" : "tcp"
+        let safeHost = host.replacingOccurrences(of: "'", with: "''")
         var lines: [String] = [
             "tunnel:",
             "  mtu: \(mtu)",
             "socks5:",
             "  port: \(port)",
-            "  address: '\(host)'",
+            "  address: '\(safeHost)'",
             "  udp: '\(udpMode)'"
         ]
         if !user.isEmpty {
@@ -253,12 +312,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             lines.append("  username: '\(safeUser)'")
             lines.append("  password: '\(safePass)'")
         }
-        // Tuned 32KB TCP buffer + 64KB UDP buffer for smooth throughput without hitting 50MB jetsam limit
+        // Tuned for iPhone 7 Plus (A10 / 50MB NE jetsam):
+        // - max-session-count prevents unbounded lwIP sessions colliding with Go Xray runtime (hev-socks5-tunnel 2.21)
+        // - 32KB TCP buffer + 4 UDP copy buffers keeps RAM low while preserving smooth throughput
         lines.append(contentsOf: [
             "misc:",
-            "  task-stack-size: 24576",
+            "  task-stack-size: 53248",
             "  tcp-buffer-size: 32768",
-            "  udp-recv-buffer-size: 65536",
+            "  max-session-count: 140",
+            "  udp-copy-buffer-nums: 4",
             "  connect-timeout: 5000",
             "  read-write-timeout: 60000",
             "  log-level: error"
@@ -267,8 +329,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func startTrafficFlushTimer() {
+        flushTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 10, repeating: 10)
+        timer.schedule(deadline: .now() + 15, repeating: 15)
         timer.setEventHandler { [weak self] in
             self?.flushTrafficDelta()
         }
@@ -277,6 +340,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func flushTrafficDelta() {
+        guard tun2socksStarted else { return }
         let st = Socks5Tunnel.stats
         let curUp = UInt64(max(0, st.up.bytes))
         let curDown = UInt64(max(0, st.down.bytes))
@@ -287,5 +351,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             flushedUp = curUp
             flushedDown = curDown
         }
+    }
+
+    /// Polls 127.0.0.1:port until Xray-core binds its local SOCKS5 listener.
+    private static func waitForLocalPort(port: Int, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            if fd >= 0 {
+                var one: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                var addr = sockaddr_in()
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = UInt16(port).bigEndian
+                addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+                let res = withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                close(fd)
+                if res == 0 {
+                    return true
+                }
+            }
+            usleep(25_000)
+        }
+        return false
+    }
+
+    private static func allServersSupportDoT(_ servers: [String]) -> Bool {
+        let supported: Set<String> = [
+            "1.1.1.1", "1.0.0.1", "1.1.1.2",
+            "8.8.8.8", "8.8.4.4",
+            "9.9.9.9", "149.112.112.112"
+        ]
+        guard !servers.isEmpty else { return false }
+        return servers.allSatisfy { supported.contains($0.trimmingCharacters(in: .whitespaces)) }
     }
 }

@@ -2,8 +2,9 @@ import Combine
 import Foundation
 import NetworkExtension
 
-final class VPNManager: ObservableObject {
-    @Published var status: NEVPNStatus = .disconnected
+/// High-frequency telemetry isolated from VPNManager so SwiftUI only re-renders
+/// lightweight stats/hero views (2s tick) instead of the entire screen tree on iPhone 7 Plus.
+final class TelemetryModel: ObservableObject {
     @Published var speedUp: UInt64 = 0
     @Published var speedDown: UInt64 = 0
     @Published var sessionUp: UInt64 = 0
@@ -11,8 +12,17 @@ final class VPNManager: ObservableObject {
     @Published var lifetimeUp: UInt64 = SharedStore.lifetimeUp
     @Published var lifetimeDown: UInt64 = SharedStore.lifetimeDown
     @Published var connectedSeconds: Int = 0
+    @Published var appRamMB: Double = SharedStore.currentRamMB()
+    @Published var tunnelRamMB: Double = 0
+    @Published var statsSupported: Bool = true
+    @Published var activePingMs: Int?
+}
 
-    @Published var pingMs: Int?
+final class VPNManager: ObservableObject {
+    @Published var status: NEVPNStatus = .disconnected
+
+    let telemetry = TelemetryModel()
+
     @Published var isPinging: Bool = false
     @Published var profilePings: [UUID: Int] = [:] // -1 = timeout/fail, >0 = ms
     @Published var isPingingAll: Bool = false
@@ -25,11 +35,11 @@ final class VPNManager: ObservableObject {
     @Published var errorMessage: String?
     @Published var infoBanner: String?
     @Published var lastDisconnectReason: String = "Không có"
-    @Published var logText: String = SharedStore.readLogs()
-    @Published var appRamMB: Double = SharedStore.currentRamMB()
+    @Published var logText: String = SharedStore.readLogs(maxLines: 16)
 
     private var isForeground: Bool = true
     private var tickCounter: Int = 0
+    private var isPollingStats: Bool = false
 
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
@@ -38,6 +48,10 @@ final class VPNManager: ObservableObject {
     private var prevDown: UInt64 = 0
     private var prevSampleDate: Date = Date()
     private var localConnectStart: Date?
+
+    private var pendingReconnectConfig: ProxyConfigModel?
+    private var reconnectFallbackWork: DispatchWorkItem?
+    private var ipRetryWork: DispatchWorkItem?
 
     init() {
         loadManager()
@@ -49,29 +63,51 @@ final class VPNManager: ObservableObject {
             guard let self = self,
                   let conn = notif.object as? NEVPNConnection else { return }
             let oldStatus = self.status
-            self.status = conn.status
+            let newStatus = conn.status
+            self.status = newStatus
             self.refreshLogs()
             self.refreshLifetime()
 
-            if conn.status == .connected {
+            if newStatus == .connected {
                 self.errorMessage = nil
                 if self.localConnectStart == nil {
                     self.localConnectStart = Date()
                 }
                 self.startStatsPolling()
                 if oldStatus != .connected && self.autoCheckIpOnConnect {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                        self?.checkPublicIp()
+                    self.ipRetryWork?.cancel()
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.checkPublicIp(autoRetriesLeft: 2)
                     }
+                    self.ipRetryWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
                 }
-            } else if conn.status == .disconnected || conn.status == .invalid {
+            } else if newStatus == .disconnected || newStatus == .invalid {
                 self.localConnectStart = nil
-                self.connectedSeconds = 0
+                self.telemetry.connectedSeconds = 0
+                self.telemetry.speedUp = 0
+                self.telemetry.speedDown = 0
+                self.telemetry.sessionUp = 0
+                self.telemetry.sessionDown = 0
+                self.telemetry.tunnelRamMB = 0
+                self.telemetry.statsSupported = true
+                self.prevUp = 0
+                self.prevDown = 0
                 self.stopStatsPolling()
 
                 if oldStatus == .connecting || oldStatus == .connected || oldStatus == .reasserting {
                     self.inspectLastDisconnectError(conn)
                 }
+
+                // Perform immediate reconnect when switching servers (no blind 0.6s timer)
+                if newStatus == .disconnected, let pending = self.pendingReconnectConfig {
+                    self.pendingReconnectConfig = nil
+                    self.reconnectFallbackWork?.cancel()
+                    self.reconnectFallbackWork = nil
+                    self.connect(config: pending)
+                }
+            } else if newStatus == .connecting {
+                self.errorMessage = nil
             }
         }
     }
@@ -80,6 +116,8 @@ final class VPNManager: ObservableObject {
         if let obs = statusObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        reconnectFallbackWork?.cancel()
+        ipRetryWork?.cancel()
         stopStatsPolling()
     }
 
@@ -136,13 +174,18 @@ final class VPNManager: ObservableObject {
     }
 
     func switchAndReconnect(config: ProxyConfigModel) {
-        if status == .connected || status == .connecting {
-            disconnect()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.connect(config: config)
+        SharedStore.saveConfig(config)
+        if status == .connected || status == .connecting || status == .reasserting {
+            pendingReconnectConfig = config
+            reconnectFallbackWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, let pending = self.pendingReconnectConfig else { return }
+                self.pendingReconnectConfig = nil
+                self.connect(config: pending)
             }
-        } else {
-            SharedStore.saveConfig(config)
+            reconnectFallbackWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+            disconnect(keepPendingReconnect: true)
         }
     }
 
@@ -191,13 +234,15 @@ final class VPNManager: ObservableObject {
                         do {
                             self.prevUp = 0
                             self.prevDown = 0
-                            self.sessionUp = 0
-                            self.sessionDown = 0
-                            self.connectedSeconds = 0
+                            self.telemetry.sessionUp = 0
+                            self.telemetry.sessionDown = 0
+                            self.telemetry.speedUp = 0
+                            self.telemetry.speedDown = 0
+                            self.telemetry.connectedSeconds = 0
                             self.localConnectStart = Date()
                             self.prevSampleDate = Date()
                             try targetManager.connection.startVPNTunnel()
-                            SharedStore.appendLog("Đang khởi chạy Tunnel → \(config.host):\(config.port)...")
+                            SharedStore.appendLog("Đang khởi chạy Tunnel [\(config.protocolType.badge)] → \(config.host):\(config.port)...")
                             self.refreshLogs()
                         } catch {
                             self.errorMessage = "Không thể bật VPN: \(error.localizedDescription)"
@@ -210,7 +255,17 @@ final class VPNManager: ObservableObject {
         }
     }
 
-    func disconnect() {
+    func disconnect(keepPendingReconnect: Bool = false) {
+        if !keepPendingReconnect {
+            pendingReconnectConfig = nil
+            reconnectFallbackWork?.cancel()
+            reconnectFallbackWork = nil
+        }
+        ipRetryWork?.cancel()
+        ipRetryWork = nil
+        errorMessage = nil
+        infoBanner = nil
+
         guard let mgr = manager else { return }
         if mgr.isOnDemandEnabled {
             mgr.isOnDemandEnabled = false
@@ -223,18 +278,69 @@ final class VPNManager: ObservableObject {
         stopStatsPolling()
     }
 
+    func resetConnections() {
+        guard let session = manager?.connection as? NETunnelProviderSession,
+              status == .connected,
+              let msg = "reset_connections".data(using: .utf8) else {
+            infoBanner = "Chưa kết nối VPN để reset kết nối"
+            return
+        }
+        try? session.sendProviderMessage(msg) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.infoBanner = "✓ Đã xóa toàn bộ kết nối & cache DNS"
+                self?.refreshLogs()
+            }
+        }
+    }
+
     func runPing(host: String, port: Int) {
         guard !isPinging else { return }
         isPinging = true
-        pingMs = nil
+        telemetry.activePingMs = nil
         NetworkChecker.measureTcpPing(host: host, port: port) { [weak self] ms in
             guard let self = self else { return }
             self.isPinging = false
-            self.pingMs = ms
+            self.telemetry.activePingMs = ms
             if ms == nil {
-                self.errorMessage = "Không phản hồi TCP tại \(host):\(port) — kiểm tra Proxyan trên Android đã bật chưa."
+                self.errorMessage = "Không phản hồi TCP tại \(host):\(port)"
             } else {
                 self.errorMessage = nil
+            }
+        }
+    }
+
+    func pingProfile(_ profile: SavedProxyProfile) {
+        guard !isPinging else { return }
+        isPinging = true
+        telemetry.activePingMs = nil
+        let isXray = profile.config.protocolType.usesXrayCore && !profile.config.rawUri.isEmpty
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if isXray {
+                let ms = XrayBridge.pingRealDelay(shareLink: profile.config.rawUri, timeoutSec: 4)
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isPinging = false
+                    self.telemetry.activePingMs = ms
+                    self.profilePings[profile.id] = ms ?? -1
+                    if ms == nil {
+                        self.errorMessage = "Không kết nối được \(profile.name) (timeout/hoặc chưa đúng key)."
+                    } else {
+                        self.errorMessage = nil
+                    }
+                }
+            } else {
+                NetworkChecker.measureTcpPing(host: profile.config.host, port: profile.config.port) { [weak self] ms in
+                    guard let self = self else { return }
+                    self.isPinging = false
+                    self.telemetry.activePingMs = ms
+                    self.profilePings[profile.id] = ms ?? -1
+                    if ms == nil {
+                        self.errorMessage = "Không phản hồi TCP tại \(profile.config.host):\(profile.config.port) — kiểm tra Proxyan trên Android đã bật chưa."
+                    } else {
+                        self.errorMessage = nil
+                    }
+                }
             }
         }
     }
@@ -244,36 +350,64 @@ final class VPNManager: ObservableObject {
         isPingingAll = true
         profilePings = [:]
 
-        let queue = DispatchQueue(label: "com.proxyan.client.pingall", attributes: .concurrent)
-        let semaphore = DispatchSemaphore(value: 4)
+        let xrayItems = profiles.filter { $0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty }
+        let tcpItems = profiles.filter { !($0.config.protocolType.usesXrayCore && !$0.config.rawUri.isEmpty) }
+
         let group = DispatchGroup()
 
-        for item in profiles {
+        // 1. Direct TCP pings (SOCKS5 / HTTP) in parallel with bounded concurrency
+        if !tcpItems.isEmpty {
             group.enter()
-            queue.async {
-                semaphore.wait()
-                if item.config.protocolType.usesXrayCore, !item.config.rawUri.isEmpty {
-                    let realMs = XrayBridge.pingRealDelay(shareLink: item.config.rawUri, timeoutSec: 4)
-                    DispatchQueue.main.async {
-                        self.profilePings[item.id] = realMs ?? -1
-                    }
-                    semaphore.signal()
-                    group.leave()
-                } else {
-                    NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { ms in
-                        self.profilePings[item.id] = ms ?? -1
-                        semaphore.signal()
-                        group.leave()
-                    }
+            let sem = DispatchSemaphore(value: 6)
+            let tcpGroup = DispatchGroup()
+            for item in tcpItems {
+                tcpGroup.enter()
+                sem.wait()
+                NetworkChecker.measureTcpPing(host: item.config.host, port: item.config.port, timeout: 2.5) { [weak self] ms in
+                    self?.profilePings[item.id] = ms ?? -1
+                    sem.signal()
+                    tcpGroup.leave()
                 }
             }
+            tcpGroup.notify(queue: .global(qos: .userInitiated)) {
+                group.leave()
+            }
         }
+
+        // 2. Xray nodes (VLESS/VMess/Trojan/SS/HY2/WG) in batches of 5 via official pingBatch
+        // Reduces Go runtime instances by 5x and avoids RAM spikes on iPhone 7 Plus
+        if !xrayItems.isEmpty {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                var offset = 0
+                let batchSize = XrayBridge.maxPingBatchConfigs
+                while offset < xrayItems.count {
+                    let end = min(offset + batchSize, xrayItems.count)
+                    let slice = Array(xrayItems[offset..<end])
+                    let links = slice.map { $0.config.rawUri }
+                    let results = XrayBridge.pingBatch(shareLinks: links, timeoutSec: 4)
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        for (i, item) in slice.enumerated() {
+                            let ms = i < results.count ? results[i] : nil
+                            self.profilePings[item.id] = ms ?? -1
+                        }
+                    }
+                    offset = end
+                }
+                group.leave()
+            }
+        }
+
         group.notify(queue: .main) { [weak self] in
-            self?.isPingingAll = false
+            guard let self = self else { return }
+            self.isPingingAll = false
+            let okCount = self.profilePings.values.filter { $0 > 0 }.count
+            self.infoBanner = "⚡ Ping xong: \(okCount)/\(profiles.count) máy chủ hoạt động"
         }
     }
 
-    func checkPublicIp() {
+    func checkPublicIp(autoRetriesLeft: Int = 0) {
         guard !isCheckingIp else { return }
         isCheckingIp = true
         ipCheckError = nil
@@ -285,7 +419,15 @@ final class VPNManager: ObservableObject {
                 self.publicIp = info
                 self.ipCheckError = nil
             case .failure:
-                self.ipCheckError = "Không tra được IP: lỗi mạng hoặc proxy chưa thông"
+                if autoRetriesLeft > 0 && self.status == .connected {
+                    let work = DispatchWorkItem { [weak self] in
+                        self?.checkPublicIp(autoRetriesLeft: autoRetriesLeft - 1)
+                    }
+                    self.ipRetryWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+                } else {
+                    self.ipCheckError = "Không tra được IP: lỗi mạng hoặc proxy chưa thông"
+                }
             }
         }
     }
@@ -298,7 +440,7 @@ final class VPNManager: ObservableObject {
     }
 
     func refreshLogs() {
-        logText = SharedStore.readLogs(maxLines: 120)
+        logText = SharedStore.readLogs(maxLines: 16)
     }
 
     func clearLogs() {
@@ -307,14 +449,14 @@ final class VPNManager: ObservableObject {
     }
 
     func refreshLifetime() {
-        lifetimeUp = SharedStore.lifetimeUp
-        lifetimeDown = SharedStore.lifetimeDown
+        telemetry.lifetimeUp = SharedStore.lifetimeUp
+        telemetry.lifetimeDown = SharedStore.lifetimeDown
     }
 
     func setForeground(_ active: Bool) {
         isForeground = active
         if active {
-            appRamMB = SharedStore.currentRamMB()
+            telemetry.appRamMB = SharedStore.currentRamMB()
             if status == .connected {
                 startStatsPolling()
             }
@@ -328,7 +470,9 @@ final class VPNManager: ObservableObject {
         guard isForeground else { return }
         prevSampleDate = Date()
         tickCounter = 0
-        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        isPollingStats = false
+        // 2.0s cadence reduces extension wakeups & SwiftUI updates on A10 while keeping smooth counters
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.tickSecond()
         }
     }
@@ -336,54 +480,64 @@ final class VPNManager: ObservableObject {
     private func stopStatsPolling() {
         statsTimer?.invalidate()
         statsTimer = nil
-        if status != .connected {
-            speedUp = 0
-            speedDown = 0
-        }
+        isPollingStats = false
     }
 
     private func tickSecond() {
         guard isForeground else { return }
         tickCounter += 1
         if let start = localConnectStart, status == .connected {
-            connectedSeconds = max(0, Int(Date().timeIntervalSince(start)))
+            let secs = max(0, Int(Date().timeIntervalSince(start)))
+            if telemetry.connectedSeconds != secs {
+                telemetry.connectedSeconds = secs
+            }
         }
         if tickCounter % 3 == 0 {
-            appRamMB = SharedStore.currentRamMB()
+            telemetry.appRamMB = SharedStore.currentRamMB()
+        }
+        if tickCounter % 6 == 0 {
+            refreshLifetime()
         }
         pollExtensionStats()
     }
 
     private func pollExtensionStats() {
-        guard let session = manager?.connection as? NETunnelProviderSession,
+        guard !isPollingStats,
+              let session = manager?.connection as? NETunnelProviderSession,
               status == .connected,
               let msg = "stats".data(using: .utf8) else {
             return
         }
-        try? session.sendProviderMessage(msg) { [weak self] responseData in
-            guard let self = self,
-                  let data = responseData,
-                  let payload = try? JSONDecoder().decode(TunnelStatsPayload.self, from: data) else {
-                return
-            }
+        isPollingStats = true
+        session.sendProviderMessage(msg) { [weak self] responseData in
             DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isPollingStats = false
+                guard let data = responseData,
+                      let payload = try? JSONDecoder().decode(TunnelStatsPayload.self, from: data) else {
+                    return
+                }
                 let now = Date()
                 let elapsed = max(0.2, now.timeIntervalSince(self.prevSampleDate))
                 let dUp = payload.bytesUp >= self.prevUp ? (payload.bytesUp - self.prevUp) : 0
                 let dDown = payload.bytesDown >= self.prevDown ? (payload.bytesDown - self.prevDown) : 0
 
-                self.speedUp = UInt64(Double(dUp) / elapsed)
-                self.speedDown = UInt64(Double(dDown) / elapsed)
-                self.sessionUp = payload.bytesUp
-                self.sessionDown = payload.bytesDown
+                self.telemetry.speedUp = UInt64(Double(dUp) / elapsed)
+                self.telemetry.speedDown = UInt64(Double(dDown) / elapsed)
+                self.telemetry.sessionUp = payload.bytesUp
+                self.telemetry.sessionDown = payload.bytesDown
+                self.telemetry.statsSupported = payload.statsSupported
+                if payload.tunnelRamMB > 0 {
+                    self.telemetry.tunnelRamMB = payload.tunnelRamMB
+                }
                 self.prevUp = payload.bytesUp
                 self.prevDown = payload.bytesDown
                 self.prevSampleDate = now
                 if payload.connectedAtEpoch > 0 {
-                    self.connectedSeconds = max(0, Int(now.timeIntervalSince1970 - payload.connectedAtEpoch))
-                }
-                if self.tickCounter % 4 == 0 {
-                    self.refreshLifetime()
+                    let secs = max(0, Int(now.timeIntervalSince1970 - payload.connectedAtEpoch))
+                    if self.telemetry.connectedSeconds != secs {
+                        self.telemetry.connectedSeconds = secs
+                    }
                 }
             }
         }

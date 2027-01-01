@@ -6,6 +6,8 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
     case vmess = "vmess"
     case trojan = "trojan"
     case shadowsocks = "ss"
+    case hysteria2 = "hy2"
+    case wireguard = "wg"
     case socks5 = "socks5"
     case http = "http"
 
@@ -17,6 +19,8 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
         case .vmess: return "VMESS"
         case .trojan: return "TROJAN"
         case .shadowsocks: return "SS"
+        case .hysteria2: return "HY2"
+        case .wireguard: return "WG"
         case .socks5: return "S5"
         case .http: return "HTTP"
         }
@@ -28,6 +32,8 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
         case .vmess: return "VMess (Xray)"
         case .trojan: return "Trojan (Xray)"
         case .shadowsocks: return "Shadowsocks"
+        case .hysteria2: return "Hysteria2 (Xray)"
+        case .wireguard: return "WireGuard (Xray)"
         case .socks5: return "SOCKS5 (Proxyan)"
         case .http: return "HTTP (Nhẹ)"
         }
@@ -35,7 +41,7 @@ public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
 
     public var usesXrayCore: Bool {
         switch self {
-        case .vless, .vmess, .trojan, .shadowsocks:
+        case .vless, .vmess, .trojan, .shadowsocks, .hysteria2, .wireguard:
             return true
         case .socks5, .http:
             return false
@@ -56,6 +62,7 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var onDemandKeepAlive: Bool
     public var bypassDomains: String
     public var mtu: Int
+    public var blockAds: Bool
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -69,7 +76,8 @@ public struct ProxyConfigModel: Codable, Equatable {
         bypassLan: Bool = true,
         onDemandKeepAlive: Bool = false,
         bypassDomains: String = "captive.apple.com, *.local",
-        mtu: Int = 1500
+        mtu: Int = 1500,
+        blockAds: Bool = true
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -83,6 +91,30 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.onDemandKeepAlive = onDemandKeepAlive
         self.bypassDomains = bypassDomains
         self.mtu = mtu
+        self.blockAds = blockAds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolType, rawUri, host, port, username, password, dnsServer
+        case enableUdp, bypassLan, onDemandKeepAlive, bypassDomains, mtu, blockAds
+    }
+
+    /// Backward-compatible decoder so v4.1 saved profiles/configs upgrade seamlessly to v5.0
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protocolType = try c.decodeIfPresent(ProxyProtocol.self, forKey: .protocolType) ?? .socks5
+        rawUri = try c.decodeIfPresent(String.self, forKey: .rawUri) ?? ""
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? "192.168.43.1"
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 1080
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        dnsServer = try c.decodeIfPresent(String.self, forKey: .dnsServer) ?? "1.1.1.1, 8.8.8.8"
+        enableUdp = try c.decodeIfPresent(Bool.self, forKey: .enableUdp) ?? true
+        bypassLan = try c.decodeIfPresent(Bool.self, forKey: .bypassLan) ?? true
+        onDemandKeepAlive = try c.decodeIfPresent(Bool.self, forKey: .onDemandKeepAlive) ?? false
+        bypassDomains = try c.decodeIfPresent(String.self, forKey: .bypassDomains) ?? "captive.apple.com, *.local"
+        mtu = try c.decodeIfPresent(Int.self, forKey: .mtu) ?? 1500
+        blockAds = try c.decodeIfPresent(Bool.self, forKey: .blockAds) ?? true
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -123,19 +155,25 @@ public struct TunnelStatsPayload: Codable {
     public var packetsUp: UInt64
     public var packetsDown: UInt64
     public var connectedAtEpoch: TimeInterval
+    public var statsSupported: Bool
+    public var tunnelRamMB: Double
 
     public init(
         bytesUp: UInt64 = 0,
         bytesDown: UInt64 = 0,
         packetsUp: UInt64 = 0,
         packetsDown: UInt64 = 0,
-        connectedAtEpoch: TimeInterval = 0
+        connectedAtEpoch: TimeInterval = 0,
+        statsSupported: Bool = true,
+        tunnelRamMB: Double = 0
     ) {
         self.bytesUp = bytesUp
         self.bytesDown = bytesDown
         self.packetsUp = packetsUp
         self.packetsDown = packetsDown
         self.connectedAtEpoch = connectedAtEpoch
+        self.statsSupported = statsSupported
+        self.tunnelRamMB = tunnelRamMB
     }
 }
 
@@ -144,6 +182,20 @@ public struct WifiSubnetInfo {
     public let netmask: String
     public let networkAddress: String
     public let suggestedGatewayIp: String
+}
+
+public struct SubscriptionQuota: Codable, Equatable {
+    public let upload: UInt64?
+    public let download: UInt64?
+    public let total: UInt64?
+    public let expireEpoch: TimeInterval?
+
+    public init(upload: UInt64?, download: UInt64?, total: UInt64?, expireEpoch: TimeInterval?) {
+        self.upload = upload
+        self.download = download
+        self.total = total
+        self.expireEpoch = expireEpoch
+    }
 }
 
 public enum NetworkDiagnostics {
@@ -165,6 +217,7 @@ public enum NetworkDiagnostics {
             let sin = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             let ipHostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
             if (ipHostOrder & 0xFFFF0000) == 0xA9FE0000 { continue }
+            if (ipHostOrder & 0xFF000000) == 0x7F000000 { continue }
 
             var maskHostOrder: UInt32 = 0xFFFFFF00
             if let netmaskPtr = current.pointee.ifa_netmask, netmaskPtr.pointee.sa_family == UInt8(AF_INET) {
@@ -187,36 +240,56 @@ public enum NetworkDiagnostics {
         return nil
     }
 
-    /// Resolves a hostname to IPv4 addresses (used to exclude VPN server IP from TUN routes).
-    public static func resolveIPv4Addresses(for host: String) -> [String] {
+    /// Resolves a hostname to both IPv4 and IPv6 addresses (used to exclude VPN server IPs from TUN routes).
+    public static func resolveIPAddresses(for host: String) -> (ipv4: [String], ipv6: [String]) {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var testAddr = in_addr()
-        if trimmed.withCString({ inet_pton(AF_INET, $0, &testAddr) == 1 }) {
-            return [trimmed]
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !trimmed.isEmpty else { return ([], []) }
+
+        var v4Addr = in_addr()
+        if trimmed.withCString({ inet_pton(AF_INET, $0, &v4Addr) == 1 }) {
+            return ([trimmed], [])
+        }
+        var v6Addr = in6_addr()
+        if trimmed.withCString({ inet_pton(AF_INET6, $0, &v6Addr) == 1 }) {
+            return ([], [trimmed])
         }
 
         var hints = addrinfo()
-        hints.ai_family = AF_INET
+        hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
         var res: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(trimmed, nil, &hints, &res) == 0, let first = res else { return [] }
+        guard getaddrinfo(trimmed, nil, &hints, &res) == 0, let first = res else { return ([], []) }
         defer { freeaddrinfo(res) }
 
-        var ips: [String] = []
+        var ipv4s: [String] = []
+        var ipv6s: [String] = []
         var ptr: UnsafeMutablePointer<addrinfo>? = first
         while let cur = ptr {
-            if let sa = cur.pointee.ai_addr, sa.pointee.sa_family == UInt8(AF_INET) {
-                var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-                if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
-                    let ip = String(cString: buf)
-                    if !ips.contains(ip) { ips.append(ip) }
+            if let sa = cur.pointee.ai_addr {
+                if sa.pointee.sa_family == UInt8(AF_INET) {
+                    var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                    if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                        let ip = String(cString: buf)
+                        if !ipv4s.contains(ip) { ipv4s.append(ip) }
+                    }
+                } else if sa.pointee.sa_family == UInt8(AF_INET6) {
+                    var sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                    var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                    if inet_ntop(AF_INET6, &sin6.sin6_addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil {
+                        let ip = String(cString: buf)
+                        if !ipv6s.contains(ip) { ipv6s.append(ip) }
+                    }
                 }
             }
             ptr = cur.pointee.ai_next
         }
-        return ips
+        return (ipv4s, ipv6s)
+    }
+
+    public static func resolveIPv4Addresses(for host: String) -> [String] {
+        resolveIPAddresses(for: host).ipv4
     }
 
     private static func ipv4String(fromHostOrder val: UInt32) -> String {
@@ -227,22 +300,51 @@ public enum NetworkDiagnostics {
         return "\(b1).\(b2).\(b3).\(b4)"
     }
 
+    /// Detects if a pasted http(s) URL is likely a subscription URL rather than a proxy URI.
+    public static func isLikelySubscriptionURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else { return false }
+        guard !trimmed.contains("\n"), let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else {
+            return false
+        }
+        // Has userinfo (user:pass@host) -> single HTTP proxy URI
+        if comp.user != nil { return false }
+        // Has explicit proxy port other than 80/443 -> likely single HTTP proxy
+        if let p = comp.port, p != 80 && p != 443 { return false }
+        let path = comp.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty && comp.query == nil { return false }
+        if trimmed.contains("#") && path.isEmpty { return false }
+        // Keywords strongly indicate subscription
+        if lower.contains("sub") || lower.contains("token") || lower.contains("subscribe") || lower.contains("client") {
+            return true
+        }
+        // Any https URL with a non-trivial path is almost always a subscription URL
+        return lower.hasPrefix("https://") && !path.isEmpty
+    }
+
     /// Parses ANY Shadowrocket / v2RayTun / Happ URI:
-    /// `vmess://`, `vless://`, `trojan://`, `ss://`, `socks5://`, `socks://`, `http://`, `https://`, or `ip:port`.
+    /// `vmess://`, `vless://`, `trojan://`, `ss://`, `hy2://`, `hysteria2://`, `wg://`, `wireguard://`,
+    /// `socks5://`, `socks://`, `http://`, `https://`, or `ip:port`.
     public static func parseAnyProxyUri(_ raw: String) -> (name: String?, config: ProxyConfigModel)? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
 
-        // 1. VMess (base64 JSON)
+        func cleanHost(_ h: String) -> String {
+            h.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        }
+
+        // 1. VMess (base64 JSON or URI-style)
         if lower.hasPrefix("vmess://") {
             let b64Part = String(trimmed.dropFirst("vmess://".count))
             if let decodedData = decodeBase64Flexible(b64Part),
                let json = try? JSONSerialization.jsonObject(with: decodedData) as? [String: Any] {
-                let host = (json["add"] as? String) ?? ""
+                let host = cleanHost((json["add"] as? String) ?? "")
                 let port: Int = {
                     if let p = json["port"] as? Int { return p }
-                    if let s = json["port"] as? String, let p = Int(s) { return p }
+                    if let s = json["port"] as? String, let p = Int(s.trimmingCharacters(in: .whitespaces)) { return p }
+                    if let d = json["port"] as? Double { return Int(d) }
                     return 443
                 }()
                 let ps = (json["ps"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -250,11 +352,10 @@ public enum NetworkDiagnostics {
                 let cfg = ProxyConfigModel(protocolType: .vmess, rawUri: trimmed, host: host, port: port)
                 return (ps?.isEmpty == false ? ps : "VMess \(host):\(port)", cfg)
             }
-            // Fallback for URI-style vmess://
             if let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty {
                 let port = comp.port ?? 443
                 let label = comp.fragment?.removingPercentEncoding
-                let cfg = ProxyConfigModel(protocolType: .vmess, rawUri: trimmed, host: host, port: port)
+                let cfg = ProxyConfigModel(protocolType: .vmess, rawUri: trimmed, host: cleanHost(host), port: port)
                 return (label, cfg)
             }
             return nil
@@ -264,8 +365,9 @@ public enum NetworkDiagnostics {
         if lower.hasPrefix("vless://") {
             guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
             let port = comp.port ?? 443
+            guard (1...65535).contains(port) else { return nil }
             let label = comp.fragment?.removingPercentEncoding
-            let cfg = ProxyConfigModel(protocolType: .vless, rawUri: trimmed, host: host, port: port)
+            let cfg = ProxyConfigModel(protocolType: .vless, rawUri: trimmed, host: cleanHost(host), port: port)
             return (label, cfg)
         }
 
@@ -273,12 +375,33 @@ public enum NetworkDiagnostics {
         if lower.hasPrefix("trojan://") {
             guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
             let port = comp.port ?? 443
+            guard (1...65535).contains(port) else { return nil }
             let label = comp.fragment?.removingPercentEncoding
-            let cfg = ProxyConfigModel(protocolType: .trojan, rawUri: trimmed, host: host, port: port)
+            let cfg = ProxyConfigModel(protocolType: .trojan, rawUri: trimmed, host: cleanHost(host), port: port)
             return (label, cfg)
         }
 
-        // 4. Shadowsocks (SIP002 or legacy base64)
+        // 4. Hysteria2 / WireGuard (native Xray-core v26 outbounds via LibXray)
+        if lower.hasPrefix("hysteria2://") || lower.hasPrefix("hy2://") {
+            guard let comp = URLComponents(string: trimmed), let host = comp.host, !host.isEmpty else { return nil }
+            let port = comp.port ?? 443
+            guard (1...65535).contains(port) else { return nil }
+            let label = comp.fragment?.removingPercentEncoding
+            let cfg = ProxyConfigModel(protocolType: .hysteria2, rawUri: trimmed, host: cleanHost(host), port: port)
+            return (label, cfg)
+        }
+
+        if lower.hasPrefix("wireguard://") || lower.hasPrefix("wg://") {
+            let comp = URLComponents(string: trimmed)
+            let host = cleanHost(comp?.host ?? "")
+            let port = comp?.port ?? 2408
+            guard !host.isEmpty, (1...65535).contains(port) else { return nil }
+            let label = comp?.fragment?.removingPercentEncoding
+            let cfg = ProxyConfigModel(protocolType: .wireguard, rawUri: trimmed, host: host, port: port)
+            return (label, cfg)
+        }
+
+        // 5. Shadowsocks (SIP002 or legacy base64)
         if lower.hasPrefix("ss://") {
             let bodyAndFrag = String(trimmed.dropFirst("ss://".count))
             let parts = bodyAndFrag.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
@@ -288,32 +411,34 @@ public enum NetworkDiagnostics {
             if mainPart.contains("@") {
                 if let comp = URLComponents(string: "ss://\(mainPart)"), let host = comp.host, !host.isEmpty {
                     let port = comp.port ?? 8388
-                    let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: host, port: port)
+                    guard (1...65535).contains(port) else { return nil }
+                    let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: cleanHost(host), port: port)
                     return (label, cfg)
                 }
             } else if let decoded = decodeBase64Flexible(mainPart), let s = String(data: decoded, encoding: .utf8),
                       let comp = URLComponents(string: "ss://\(s)"), let host = comp.host, !host.isEmpty {
                 let port = comp.port ?? 8388
-                let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: host, port: port)
+                guard (1...65535).contains(port) else { return nil }
+                let cfg = ProxyConfigModel(protocolType: .shadowsocks, rawUri: trimmed, host: cleanHost(host), port: port)
                 return (label, cfg)
             }
             return nil
         }
 
-        // 5. SOCKS5 / HTTP / plain ip:port
+        // 6. SOCKS5 / HTTP / plain ip:port
         let withScheme = trimmed.contains("://") ? trimmed : "socks5://\(trimmed)"
         guard let comp = URLComponents(string: withScheme), let host = comp.host, !host.isEmpty else {
             return nil
         }
         let scheme = (comp.scheme ?? "socks5").lowercased()
-        let proto: ProxyProtocol = scheme.hasPrefix("http") ? .http : .socks5
+        let proto: ProxyProtocol = (scheme == "socks" || scheme == "socks5" || scheme == "socks5h") ? .socks5 : .http
         let port = comp.port ?? (proto == .http ? 8080 : 1080)
         guard (1...65535).contains(port) else { return nil }
 
         let cfg = ProxyConfigModel(
             protocolType: proto,
             rawUri: "",
-            host: host,
+            host: cleanHost(host),
             port: port,
             username: comp.user?.removingPercentEncoding ?? "",
             password: comp.password?.removingPercentEncoding ?? "",
@@ -330,6 +455,8 @@ public enum NetworkDiagnostics {
             .replacingOccurrences(of: "_", with: "/")
             .replacingOccurrences(of: "\n", with: "")
             .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\t", with: "")
         let rem = s.count % 4
         if rem > 0 {
             s += String(repeating: "=", count: 4 - rem)
@@ -345,16 +472,24 @@ public enum SharedStore {
     private static let keyConfig = "proxyan_ios_config_v4"
     private static let keyProfiles = "proxyan_ios_profiles_v4"
     private static let keySubUrl = "proxyan_ios_sub_url"
+    private static let keySubQuota = "proxyan_ios_sub_quota"
     private static let keyLifetimeUp = "proxyan_ios_lifetime_up"
     private static let keyLifetimeDown = "proxyan_ios_lifetime_down"
     private static let logFileName = "proxyan_ios.log"
 
-    public static var defaults: UserDefaults {
+    private static let sharedDefaults: UserDefaults = {
         UserDefaults(suiteName: appGroupId) ?? .standard
-    }
+    }()
+
+    private static let ioLock = NSLock()
+    private static let logLock = NSLock()
+
+    public static var defaults: UserDefaults { sharedDefaults }
 
     public static func loadConfig() -> ProxyConfigModel {
-        guard let data = defaults.data(forKey: keyConfig),
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let data = sharedDefaults.data(forKey: keyConfig),
               let cfg = try? JSONDecoder().decode(ProxyConfigModel.self, from: data) else {
             return ProxyConfigModel()
         }
@@ -362,23 +497,53 @@ public enum SharedStore {
     }
 
     public static func saveConfig(_ cfg: ProxyConfigModel) {
-        if let data = try? JSONEncoder().encode(cfg) {
-            defaults.set(data, forKey: keyConfig)
-            defaults.synchronize()
-        }
+        guard let data = try? JSONEncoder().encode(cfg) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyConfig)
+        ioLock.unlock()
     }
 
     public static var savedSubUrl: String {
-        get { defaults.string(forKey: keySubUrl) ?? "" }
-        set { defaults.set(newValue, forKey: keySubUrl) }
+        get {
+            ioLock.lock()
+            defer { ioLock.unlock() }
+            return sharedDefaults.string(forKey: keySubUrl) ?? ""
+        }
+        set {
+            ioLock.lock()
+            sharedDefaults.set(newValue, forKey: keySubUrl)
+            ioLock.unlock()
+        }
+    }
+
+    public static var savedSubQuota: SubscriptionQuota? {
+        get {
+            ioLock.lock()
+            defer { ioLock.unlock() }
+            guard let data = sharedDefaults.data(forKey: keySubQuota) else { return nil }
+            return try? JSONDecoder().decode(SubscriptionQuota.self, from: data)
+        }
+        set {
+            ioLock.lock()
+            if let val = newValue, let data = try? JSONEncoder().encode(val) {
+                sharedDefaults.set(data, forKey: keySubQuota)
+            } else {
+                sharedDefaults.removeObject(forKey: keySubQuota)
+            }
+            ioLock.unlock()
+        }
     }
 
     public static func loadProfiles() -> [SavedProxyProfile] {
-        if let data = defaults.data(forKey: keyProfiles),
+        ioLock.lock()
+        if let data = sharedDefaults.data(forKey: keyProfiles),
            let list = try? JSONDecoder().decode([SavedProxyProfile].self, from: data),
            !list.isEmpty {
+            ioLock.unlock()
             return list
         }
+        ioLock.unlock()
+
         let gw = NetworkDiagnostics.detectWifiSubnet()?.suggestedGatewayIp ?? "192.168.43.1"
         let defaultsList = [
             SavedProxyProfile(
@@ -395,30 +560,41 @@ public enum SharedStore {
     }
 
     public static func saveProfiles(_ profiles: [SavedProxyProfile]) {
-        if let data = try? JSONEncoder().encode(profiles) {
-            defaults.set(data, forKey: keyProfiles)
-        }
+        guard let data = try? JSONEncoder().encode(profiles) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyProfiles)
+        ioLock.unlock()
     }
 
     public static var lifetimeUp: UInt64 {
-        UInt64(max(0, defaults.object(forKey: keyLifetimeUp) as? Int64 ?? 0))
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return UInt64(max(0, sharedDefaults.object(forKey: keyLifetimeUp) as? Int64 ?? 0))
     }
 
     public static var lifetimeDown: UInt64 {
-        UInt64(max(0, defaults.object(forKey: keyLifetimeDown) as? Int64 ?? 0))
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        return UInt64(max(0, sharedDefaults.object(forKey: keyLifetimeDown) as? Int64 ?? 0))
     }
 
     public static func addLifetimeTraffic(deltaUp: UInt64, deltaDown: UInt64) {
         guard deltaUp > 0 || deltaDown > 0 else { return }
-        let newUp = lifetimeUp &+ deltaUp
-        let newDown = lifetimeDown &+ deltaDown
-        defaults.set(Int64(bitPattern: newUp), forKey: keyLifetimeUp)
-        defaults.set(Int64(bitPattern: newDown), forKey: keyLifetimeDown)
+        ioLock.lock()
+        let oldUp = UInt64(max(0, sharedDefaults.object(forKey: keyLifetimeUp) as? Int64 ?? 0))
+        let oldDown = UInt64(max(0, sharedDefaults.object(forKey: keyLifetimeDown) as? Int64 ?? 0))
+        let newUp = oldUp &+ deltaUp
+        let newDown = oldDown &+ deltaDown
+        sharedDefaults.set(Int64(bitPattern: newUp), forKey: keyLifetimeUp)
+        sharedDefaults.set(Int64(bitPattern: newDown), forKey: keyLifetimeDown)
+        ioLock.unlock()
     }
 
     public static func resetLifetimeTraffic() {
-        defaults.set(Int64(0), forKey: keyLifetimeUp)
-        defaults.set(Int64(0), forKey: keyLifetimeDown)
+        ioLock.lock()
+        sharedDefaults.set(Int64(0), forKey: keyLifetimeUp)
+        sharedDefaults.set(Int64(0), forKey: keyLifetimeDown)
+        ioLock.unlock()
     }
 
     private static var logFileURL: URL? {
@@ -436,6 +612,8 @@ public enum SharedStore {
     }()
 
     public static func appendLog(_ message: String) {
+        logLock.lock()
+        defer { logLock.unlock() }
         guard let url = logFileURL else { return }
         let line = "[\(dateFormatter.string(from: Date()))] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
@@ -458,7 +636,9 @@ public enum SharedStore {
         }
     }
 
-    public static func readLogs(maxLines: Int = 120) -> String {
+    public static func readLogs(maxLines: Int = 80) -> String {
+        logLock.lock()
+        defer { logLock.unlock() }
         guard let url = logFileURL,
               let content = try? String(contentsOf: url, encoding: .utf8),
               !content.isEmpty else {
@@ -470,6 +650,8 @@ public enum SharedStore {
     }
 
     public static func clearLogs() {
+        logLock.lock()
+        defer { logLock.unlock() }
         guard let url = logFileURL else { return }
         try? "".write(to: url, atomically: true, encoding: .utf8)
     }
@@ -494,7 +676,7 @@ public enum SharedStore {
 
     public static func currentRamMB() -> Double {
         var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size) / 4
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
