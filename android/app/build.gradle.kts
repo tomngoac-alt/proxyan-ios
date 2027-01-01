@@ -51,6 +51,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            excludes += listOf("lib/x86/**", "lib/x86_64/**")
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
