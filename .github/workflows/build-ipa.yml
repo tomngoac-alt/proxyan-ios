@@ -15,9 +15,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install XcodeGen and ldid
+      - name: Ensure XcodeGen is installed
         run: |
-          brew install xcodegen ldid
+          which xcodegen || brew install xcodegen
 
       - name: Ensure AppIcon PNG exists
         run: |
@@ -44,7 +44,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Sign with TrollStore entitlements (ldid) & Package IPA / TIPA
+      - name: Ad-hoc Sign with XML + DER Entitlements (codesign) & Package TrollStore IPA
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/ProxyanClient.app"
           APPEX_PATH="$APP_PATH/PlugIns/PacketTunnel.appex"
@@ -54,38 +54,53 @@ jobs:
             exit 1
           fi
 
-          # Remove any stale _CodeSignature / mobileprovision before clean ldid entitlement signing
-          find "$APP_PATH" -name "_CodeSignature" -type d -exec rm -rf {} + 2>/dev/null || true
-          find "$APP_PATH" -name "embedded.mobileprovision" -delete 2>/dev/null || true
+          # Normalize line endings on entitlements files
+          tr -d '\r' < PacketTunnel/PacketTunnel.entitlements > /tmp/PacketTunnel.entitlements
+          tr -d '\r' < ProxyanClient/ProxyanClient.entitlements > /tmp/ProxyanClient.entitlements
+          plutil -lint /tmp/PacketTunnel.entitlements
+          plutil -lint /tmp/ProxyanClient.entitlements
 
-          # Ad-hoc sign any embedded frameworks/dylibs first so iOS CoreTrust/TrollStore loads them cleanly
-          for FW_DIR in "$APP_PATH/Frameworks" "$APPEX_PATH/Frameworks"; do
+          # Sign any embedded frameworks/dylibs first
+          for FW_DIR in "$APPEX_PATH/Frameworks" "$APP_PATH/Frameworks"; do
             if [ -d "$FW_DIR" ]; then
-              find "$FW_DIR" -name "*.framework" -maxdepth 1 | while read -r fw; do
-                fw_bin="$fw/$(basename "$fw" .framework)"
-                if [ -f "$fw_bin" ]; then
-                  ldid -S "$fw_bin"
-                fi
-              done
               find "$FW_DIR" -name "*.dylib" -maxdepth 1 | while read -r dylib; do
-                ldid -S "$dylib"
+                /usr/bin/codesign --force --sign - --timestamp=none "$dylib"
+              done
+              find "$FW_DIR" -name "*.framework" -maxdepth 1 | while read -r fw; do
+                /usr/bin/codesign --force --sign - --timestamp=none "$fw"
               done
             fi
           done
 
-          # Sign PacketTunnel extension binary with team + app-id + packet-tunnel-provider entitlements
-          ldid -SPacketTunnel/PacketTunnel.entitlements "$APPEX_PATH/PacketTunnel"
-          for req in "TROLLTROLL.com.proxyan.client.PacketTunnel" "<string>TROLLTROLL</string>" "packet-tunnel-provider"; do
-            ldid -e "$APPEX_PATH/PacketTunnel" | grep -qF "$req" || { echo "Missing $req in PacketTunnel" >&2; exit 1; }
+          # 1. Sign PacketTunnel.appex with both XML and DER entitlements (required for iOS 15+ & TrollStore)
+          /usr/bin/codesign --force --sign - \
+            --entitlements /tmp/PacketTunnel.entitlements \
+            --timestamp=none \
+            --generate-entitlement-der \
+            "$APPEX_PATH"
+
+          echo "=== Verified PacketTunnel.appex Entitlements ==="
+          APPEX_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APPEX_PATH" 2>/dev/null)
+          echo "$APPEX_ENT"
+          for req in "TROLLTROLL.com.proxyan.client.PacketTunnel" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
+            echo "$APPEX_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in PacketTunnel!" >&2; exit 1; }
           done
 
-          # Sign main app binary with team + app-id + packet-tunnel-provider entitlements
-          ldid -SProxyanClient/ProxyanClient.entitlements "$APP_PATH/ProxyanClient"
-          for req in "TROLLTROLL.com.proxyan.client" "<string>TROLLTROLL</string>" "packet-tunnel-provider"; do
-            ldid -e "$APP_PATH/ProxyanClient" | grep -qF "$req" || { echo "Missing $req in ProxyanClient" >&2; exit 1; }
+          # 2. Sign ProxyanClient.app container bundle with both XML and DER entitlements
+          /usr/bin/codesign --force --sign - \
+            --entitlements /tmp/ProxyanClient.entitlements \
+            --timestamp=none \
+            --generate-entitlement-der \
+            "$APP_PATH"
+
+          echo "=== Verified ProxyanClient.app Entitlements ==="
+          APP_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null)
+          echo "$APP_ENT"
+          for req in "TROLLTROLL.com.proxyan.client" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
+            echo "$APP_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in ProxyanClient!" >&2; exit 1; }
           done
 
-          # Package into standard TrollStore .ipa and .tipa
+          # Package into TrollStore .ipa and .tipa
           rm -rf Payload ProxyanClient-TrollStore.ipa ProxyanClient-TrollStore.tipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
@@ -107,7 +122,7 @@ jobs:
         with:
           tag_name: v2.1-latest
           name: "Proxyan Client iOS v2.1 Pro (TrollStore VPN Fix)"
-          body: "Bản v2.1 Pro đã bổ sung đầy đủ `application-identifier` & `team-identifier` (`TROLLTROLL`) để iOS bật hộp thoại xin quyền thêm cấu hình VPN trên TrollStore."
+          body: "Bản v2.1 Pro đã ký chuẩn XML + DER Entitlements (`packet-tunnel-provider`, `TROLLTROLL`, App Group) bằng Apple `codesign` để iOS bật hộp thoại xin quyền VPN trên TrollStore."
           files: |
             ProxyanClient-TrollStore.ipa
             ProxyanClient-TrollStore.tipa
