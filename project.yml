@@ -8,7 +8,7 @@ options:
 packages:
   Tun2SocksKit:
     url: https://github.com/EbrahimTahernejad/Tun2SocksKit.git
-    from: 5.20.0
+    revision: 40ec5b39c22d9a8487cf33536ed50e4ac396d266
 
 settings:
   base:

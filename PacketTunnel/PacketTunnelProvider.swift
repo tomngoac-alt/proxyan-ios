@@ -122,12 +122,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         flushTimer = nil
         if activeConfig.mode == .socks5Full {
             flushTrafficDelta()
+            Socks5Tunnel.quit()
         }
         SharedStore.appendLog("NGẮT KẾT NỐI (mã \(reason.rawValue))")
         completionHandler()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
-            exit(0)
-        }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
