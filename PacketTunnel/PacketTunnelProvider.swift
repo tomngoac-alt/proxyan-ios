@@ -151,19 +151,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let dns = NEDNSSettings(servers: finalDns)
             dns.matchDomains = [""]
             settings.dnsSettings = dns
-
-            // Also attach local HTTP proxy when Xray-core is active for maximum iOS app compatibility
-            if self.xrayStarted {
-                let proxy = NEProxySettings()
-                let localHttp = NEProxyServer(address: "127.0.0.1", port: localXrayHttpPort)
-                proxy.httpEnabled = true
-                proxy.httpServer = localHttp
-                proxy.httpsEnabled = true
-                proxy.httpsServer = localHttp
-                proxy.matchDomains = [""]
-                proxy.excludeSimpleHostnames = true
-                settings.proxySettings = proxy
-            }
         }
 
         setTunnelNetworkSettings(settings) { [weak self] error in
@@ -266,11 +253,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             lines.append("  username: '\(safeUser)'")
             lines.append("  password: '\(safePass)'")
         }
-        // Conservative buffer sizes so iPhone 7 Plus (iOS 15.8.8) never hits 50MB NE jetsam limit
+        // Tuned 32KB TCP buffer + 64KB UDP buffer for smooth throughput without hitting 50MB jetsam limit
         lines.append(contentsOf: [
             "misc:",
-            "  task-stack-size: 20480",
-            "  tcp-buffer-size: 8192",
+            "  task-stack-size: 24576",
+            "  tcp-buffer-size: 32768",
+            "  udp-recv-buffer-size: 65536",
             "  connect-timeout: 5000",
             "  read-write-timeout: 60000",
             "  log-level: error"

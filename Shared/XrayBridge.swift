@@ -6,8 +6,8 @@ import LibXray
 /// Applies strict Go GC tuning for iPhone 7 Plus / iOS 15 NetworkExtension 50 MB RAM limit.
 public enum XrayBridge {
     private static let initOnce: Void = {
-        setenv("GOGC", "20", 1)
-        setenv("GOMEMLIMIT", "26MiB", 1)
+        setenv("GOGC", "50", 1)
+        setenv("GOMEMLIMIT", "32MiB", 1)
     }()
 
     public static func configureLowMemory() {
@@ -75,6 +75,13 @@ public enum XrayBridge {
 
         var proxyOutbound = outbounds[0]
         proxyOutbound["tag"] = "proxy"
+        // Enable TCP_NODELAY & fast keepalive on outbound socket to eliminate micro-stutters
+        var streamSettings = (proxyOutbound["streamSettings"] as? [String: Any]) ?? [:]
+        var sockopt = (streamSettings["sockopt"] as? [String: Any]) ?? [:]
+        sockopt["tcpNoDelay"] = true
+        sockopt["tcpKeepAliveIdle"] = 60
+        streamSettings["sockopt"] = sockopt
+        proxyOutbound["streamSettings"] = streamSettings
 
         let directOutbound: [String: Any] = [
             "tag": "direct",
@@ -122,12 +129,23 @@ public enum XrayBridge {
 
         let cleanDns = dnsServers.isEmpty ? ["1.1.1.1", "8.8.8.8"] : dnsServers
         let fullConfig: [String: Any] = [
-            "log": ["loglevel": "error"],
+            "log": ["loglevel": "none"],
+            "policy": [
+                "levels": [
+                    "0": [
+                        "handshake": 4,
+                        "connIdle": 120,
+                        "uplinkOnly": 1,
+                        "downlinkOnly": 2,
+                        "bufferSize": 4
+                    ]
+                ]
+            ],
             "dns": [
                 "servers": cleanDns,
                 "queryStrategy": "UseIPv4"
             ],
-            "inbounds": [socksInbound, httpInbound],
+            "inbounds": [socksInbound],
             "outbounds": [proxyOutbound, directOutbound, blockOutbound],
             "routing": [
                 "domainStrategy": "AsIs",
@@ -165,6 +183,13 @@ public enum XrayBridge {
         }
         var proxyOutbound = outbounds[0]
         proxyOutbound["tag"] = "proxy"
+        // Enable TCP_NODELAY & fast keepalive on outbound socket to eliminate micro-stutters
+        var streamSettings = (proxyOutbound["streamSettings"] as? [String: Any]) ?? [:]
+        var sockopt = (streamSettings["sockopt"] as? [String: Any]) ?? [:]
+        sockopt["tcpNoDelay"] = true
+        sockopt["tcpKeepAliveIdle"] = 60
+        streamSettings["sockopt"] = sockopt
+        proxyOutbound["streamSettings"] = streamSettings
         let pingCfg: [String: Any] = [
             "log": ["loglevel": "none"],
             "outbounds": [proxyOutbound]

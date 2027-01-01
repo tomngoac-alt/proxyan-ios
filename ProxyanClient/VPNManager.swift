@@ -26,6 +26,10 @@ final class VPNManager: ObservableObject {
     @Published var infoBanner: String?
     @Published var lastDisconnectReason: String = "Không có"
     @Published var logText: String = SharedStore.readLogs()
+    @Published var appRamMB: Double = SharedStore.currentRamMB()
+
+    private var isForeground: Bool = true
+    private var tickCounter: Int = 0
 
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
@@ -307,10 +311,24 @@ final class VPNManager: ObservableObject {
         lifetimeDown = SharedStore.lifetimeDown
     }
 
+    func setForeground(_ active: Bool) {
+        isForeground = active
+        if active {
+            appRamMB = SharedStore.currentRamMB()
+            if status == .connected {
+                startStatsPolling()
+            }
+        } else {
+            stopStatsPolling()
+        }
+    }
+
     private func startStatsPolling() {
         stopStatsPolling()
+        guard isForeground else { return }
         prevSampleDate = Date()
-        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        tickCounter = 0
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.tickSecond()
         }
     }
@@ -318,13 +336,20 @@ final class VPNManager: ObservableObject {
     private func stopStatsPolling() {
         statsTimer?.invalidate()
         statsTimer = nil
-        speedUp = 0
-        speedDown = 0
+        if status != .connected {
+            speedUp = 0
+            speedDown = 0
+        }
     }
 
     private func tickSecond() {
+        guard isForeground else { return }
+        tickCounter += 1
         if let start = localConnectStart, status == .connected {
             connectedSeconds = max(0, Int(Date().timeIntervalSince(start)))
+        }
+        if tickCounter % 3 == 0 {
+            appRamMB = SharedStore.currentRamMB()
         }
         pollExtensionStats()
     }
@@ -357,7 +382,9 @@ final class VPNManager: ObservableObject {
                 if payload.connectedAtEpoch > 0 {
                     self.connectedSeconds = max(0, Int(now.timeIntervalSince1970 - payload.connectedAtEpoch))
                 }
-                self.refreshLifetime()
+                if self.tickCounter % 4 == 0 {
+                    self.refreshLifetime()
+                }
             }
         }
     }

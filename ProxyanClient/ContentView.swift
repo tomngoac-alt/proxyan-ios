@@ -2,7 +2,9 @@ import NetworkExtension
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vpn = VPNManager()
+    @StateObject private var updater = UpdateChecker()
     @State private var config: ProxyConfigModel = SharedStore.loadConfig()
     @State private var profiles: [SavedProxyProfile] = SharedStore.loadProfiles()
     @State private var selectedTab: Int = 0
@@ -64,7 +66,11 @@ struct ContentView: View {
                 .tag(2)
         }
         .accentColor(cyanAccent)
+        .onChange(of: scenePhase) { phase in
+            vpn.setForeground(phase == .active)
+        }
         .onAppear {
+            updater.checkForUpdates(silent: true)
             DispatchQueue.global(qos: .utility).async {
                 let ver = XrayBridge.xrayVersion()
                 DispatchQueue.main.async {
@@ -126,8 +132,11 @@ struct ContentView: View {
         ZStack {
             bgDark.ignoresSafeArea()
             ScrollView {
-                VStack(spacing: 14) {
+                LazyVStack(spacing: 14) {
                     homeHeader
+                    if let upd = updater.availableUpdate {
+                        updateBannerCard(upd)
+                    }
                     powerHeroCard
                     publicIpBar
                     serverListCard
@@ -137,12 +146,49 @@ struct ContentView: View {
         }
     }
 
+    private func updateBannerCard(_ info: AppUpdateInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("✨ Có bản cập nhật mới v\(info.version)")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                Spacer()
+                Button("Đóng") { updater.availableUpdate = nil }
+                    .font(.system(size: 11))
+                    .foregroundColor(textSub)
+            }
+            HStack(spacing: 8) {
+                Button(action: { updater.installWithTrollStore(info) }) {
+                    Text("🚀 Cài bằng TrollStore")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(emerald)
+                        .cornerRadius(8)
+                }
+                Button(action: { updater.downloadInSafari(info) }) {
+                    Text("⬇ Tải .ipa")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 96, height: 34)
+                        .background(primaryBlue)
+                        .cornerRadius(8)
+                }
+            }
+        }
+        .padding(12)
+        .background(cardDark)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(emerald, lineWidth: 1.2))
+        .cornerRadius(14)
+    }
+
     private var homeHeader: some View {
         HStack(spacing: 8) {
             Text("Proxyan")
                 .font(.system(size: 24, weight: .bold))
                 .foregroundColor(.white)
-            Text("v4.0")
+            Text("v\(updater.currentVersion)")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundColor(cyanAccent)
                 .padding(.horizontal, 7)
@@ -150,7 +196,7 @@ struct ContentView: View {
                 .background(pillDark)
                 .cornerRadius(6)
             Spacer()
-            Text(String(format: "%.1f MB", SharedStore.currentRamMB()))
+            Text(String(format: "%.1f MB", vpn.appRamMB))
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(textSub)
                 .padding(.horizontal, 8)
@@ -395,7 +441,8 @@ struct ContentView: View {
                 }
             }
 
-            ForEach(profiles) { item in
+            LazyVStack(spacing: 8) {
+                ForEach(profiles) { item in
                 let active = (item.config.protocolType == config.protocolType &&
                               item.config.host == config.host &&
                               item.config.port == config.port &&
@@ -472,6 +519,7 @@ struct ContentView: View {
                 .background(pillDark)
                 .overlay(RoundedRectangle(cornerRadius: 11).stroke(active ? emerald : borderDark, lineWidth: active ? 1.5 : 1))
                 .cornerRadius(11)
+                }
             }
         }
         .padding(14)
@@ -634,6 +682,54 @@ struct ContentView: View {
                         Toggle("Tự kiểm tra IP sau khi kết nối", isOn: $vpn.autoCheckIpOnConnect)
                             .font(.system(size: 14))
                             .foregroundColor(.white)
+                    }
+                    .padding(14)
+                    .background(cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // Auto-Updater Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("CẬP NHẬT ỨNG DỤNG (v\(updater.currentVersion))")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(textSub)
+                            Spacer()
+                            Button(action: { updater.checkForUpdates(silent: false) }) {
+                                Text(updater.isChecking ? "Đang kiểm tra..." : "🔄 Kiểm tra ngay")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(cyanAccent)
+                            }
+                            .disabled(updater.isChecking)
+                        }
+
+                        if !updater.statusText.isEmpty {
+                            Text(updater.statusText)
+                                .font(.system(size: 12))
+                                .foregroundColor(updater.availableUpdate != nil ? emerald : textSub)
+                        }
+
+                        if let upd = updater.availableUpdate {
+                            HStack(spacing: 8) {
+                                Button(action: { updater.installWithTrollStore(upd) }) {
+                                    Text("🚀 Cài bằng TrollStore")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(emerald)
+                                        .cornerRadius(8)
+                                }
+                                Button(action: { updater.downloadInSafari(upd) }) {
+                                    Text("⬇ Tải file .ipa")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(width: 112, height: 36)
+                                        .background(primaryBlue)
+                                        .cornerRadius(8)
+                                }
+                            }
+                        }
                     }
                     .padding(14)
                     .background(cardDark)
