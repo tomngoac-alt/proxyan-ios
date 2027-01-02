@@ -86,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "7.0"
+    var currentVersion = "7.1"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""

@@ -137,7 +137,7 @@ fun MainActivity.ensureMusicWebView(): WebView {
                     videoId:'$safeId',
                     playerVars:{autoplay:1,playsinline:1,rel:0,modestbranding:1,enablejsapi:1},
                     events:{
-                      onReady:function(e){try{e.target.setPlaybackRate(${MusicController.playbackSpeed});e.target.playVideo();}catch(err){}},
+                      onReady:function(e){try{if(${MusicController.playbackSpeed}!==1) e.target.setPlaybackRate(${MusicController.playbackSpeed});e.target.playVideo();}catch(err){}},
                       onStateChange:function(e){
                         try{
                           if(e.data===0) AndroidMusicBridge.onState('ended');

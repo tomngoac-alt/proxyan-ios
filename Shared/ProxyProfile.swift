@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 
 public enum ProxyProtocol: String, Codable, CaseIterable, Identifiable {
     case vless = "vless"
@@ -954,19 +955,22 @@ public struct ProxyanBackupPayload: Codable {
     public let config: ProxyConfigModel
     public let profiles: [SavedProxyProfile]
     public let subscriptionGroups: [SubscriptionGroup]
+    public let youtubeApiKey: String?
 
     public init(
-        version: String = "7.0",
+        version: String = "7.1",
         exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
         config: ProxyConfigModel,
         profiles: [SavedProxyProfile],
-        subscriptionGroups: [SubscriptionGroup]
+        subscriptionGroups: [SubscriptionGroup],
+        youtubeApiKey: String? = nil
     ) {
         self.version = version
         self.exportedAtEpoch = exportedAtEpoch
         self.config = config
         self.profiles = profiles
         self.subscriptionGroups = subscriptionGroups
+        self.youtubeApiKey = youtubeApiKey
     }
 }
 
@@ -2868,7 +2872,8 @@ public enum SharedStore {
         let payload = ProxyanBackupPayload(
             config: config,
             profiles: profiles,
-            subscriptionGroups: subscriptionGroups
+            subscriptionGroups: subscriptionGroups,
+            youtubeApiKey: youtubeApiKey.isEmpty ? nil : youtubeApiKey
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -2889,6 +2894,9 @@ public enum SharedStore {
             saveProfiles(payload.profiles)
         }
         saveSubscriptionGroups(payload.subscriptionGroups)
+        if let savedKey = payload.youtubeApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !savedKey.isEmpty {
+            youtubeApiKey = savedKey
+        }
         return payload
     }
 
@@ -3048,19 +3056,103 @@ public enum SharedStore {
         set { ioLock.lock(); sharedDefaults.set(newValue, forKey: keyAppLockPinHash); ioLock.unlock() }
     }
 
+    // MARK: - v7.1 iOS Keychain Vault (survives uninstall & fresh IPA reinstall via TrollStore)
+
+    private static let keychainService = "com.proxyan.client.vault"
+    private static let keychainAccessGroup = "TROLLTROLL.com.proxyan.client"
+
+    private static func keychainSave(account: String, data: Data?) {
+        func write(withGroup: Bool) -> OSStatus {
+            var baseQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: account
+            ]
+            if withGroup {
+                baseQuery[kSecAttrAccessGroup as String] = keychainAccessGroup
+            }
+            SecItemDelete(baseQuery as CFDictionary)
+            guard let data = data, !data.isEmpty else { return errSecSuccess }
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            return SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        let status = write(withGroup: true)
+        if status != errSecSuccess {
+            _ = write(withGroup: false)
+        }
+    }
+
+    private static func keychainLoad(account: String) -> Data? {
+        func read(withGroup: Bool) -> Data? {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne
+            ]
+            if withGroup {
+                query[kSecAttrAccessGroup as String] = keychainAccessGroup
+            }
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            guard status == errSecSuccess, let data = item as? Data, !data.isEmpty else { return nil }
+            return data
+        }
+        return read(withGroup: true) ?? read(withGroup: false)
+    }
+
     public static var youtubeApiKey: String {
-        get { ioLock.lock(); defer { ioLock.unlock() }; return sharedDefaults.string(forKey: keyYoutubeApiKey) ?? "" }
-        set { ioLock.lock(); sharedDefaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: keyYoutubeApiKey); ioLock.unlock() }
+        get {
+            ioLock.lock()
+            let local = (sharedDefaults.string(forKey: keyYoutubeApiKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            ioLock.unlock()
+            if !local.isEmpty {
+                // Mirror existing key into Keychain once so future uninstall+reinstall preserves it automatically
+                if keychainLoad(account: "youtube_api_key") == nil, let d = local.data(using: .utf8) {
+                    keychainSave(account: "youtube_api_key", data: d)
+                }
+                return local
+            }
+            if let data = keychainLoad(account: "youtube_api_key"),
+               let restored = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !restored.isEmpty {
+                ioLock.lock()
+                sharedDefaults.set(restored, forKey: keyYoutubeApiKey)
+                ioLock.unlock()
+                return restored
+            }
+            return ""
+        }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            ioLock.lock()
+            sharedDefaults.set(clean, forKey: keyYoutubeApiKey)
+            ioLock.unlock()
+            keychainSave(account: "youtube_api_key", data: clean.isEmpty ? nil : clean.data(using: .utf8))
+        }
     }
 
     public static func loadMusicFavorites() -> [MusicTrack] {
         ioLock.lock()
-        defer { ioLock.unlock() }
-        guard let data = sharedDefaults.data(forKey: keyMusicFavorites),
-              let list = try? JSONDecoder().decode([MusicTrack].self, from: data) else {
-            return []
+        let localData = sharedDefaults.data(forKey: keyMusicFavorites)
+        ioLock.unlock()
+        if let data = localData,
+           let list = try? JSONDecoder().decode([MusicTrack].self, from: data),
+           !list.isEmpty {
+            return list
         }
-        return list
+        if let kcData = keychainLoad(account: "music_favorites"),
+           let list = try? JSONDecoder().decode([MusicTrack].self, from: kcData),
+           !list.isEmpty {
+            ioLock.lock()
+            sharedDefaults.set(kcData, forKey: keyMusicFavorites)
+            ioLock.unlock()
+            return list
+        }
+        return []
     }
 
     public static func saveMusicFavorites(_ tracks: [MusicTrack]) {
@@ -3068,6 +3160,9 @@ public enum SharedStore {
         ioLock.lock()
         sharedDefaults.set(data, forKey: keyMusicFavorites)
         ioLock.unlock()
+        if data.count <= 65536 {
+            keychainSave(account: "music_favorites", data: tracks.isEmpty ? nil : data)
+        }
     }
 
     public static func loadMusicRecent() -> [MusicTrack] {
@@ -3093,12 +3188,22 @@ public enum SharedStore {
 
     public static func loadMusicPlaylists() -> [MusicPlaylist] {
         ioLock.lock()
-        defer { ioLock.unlock() }
-        guard let data = sharedDefaults.data(forKey: keyMusicPlaylists),
-              let list = try? JSONDecoder().decode([MusicPlaylist].self, from: data) else {
-            return []
+        let localData = sharedDefaults.data(forKey: keyMusicPlaylists)
+        ioLock.unlock()
+        if let data = localData,
+           let list = try? JSONDecoder().decode([MusicPlaylist].self, from: data),
+           !list.isEmpty {
+            return list
         }
-        return list
+        if let kcData = keychainLoad(account: "music_playlists"),
+           let list = try? JSONDecoder().decode([MusicPlaylist].self, from: kcData),
+           !list.isEmpty {
+            ioLock.lock()
+            sharedDefaults.set(kcData, forKey: keyMusicPlaylists)
+            ioLock.unlock()
+            return list
+        }
+        return []
     }
 
     public static func saveMusicPlaylists(_ lists: [MusicPlaylist]) {
@@ -3106,6 +3211,9 @@ public enum SharedStore {
         ioLock.lock()
         sharedDefaults.set(data, forKey: keyMusicPlaylists)
         ioLock.unlock()
+        if data.count <= 65536 {
+            keychainSave(account: "music_playlists", data: lists.isEmpty ? nil : data)
+        }
     }
 
     public static var appThemeMode: AppThemeMode {

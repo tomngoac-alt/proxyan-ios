@@ -14,5 +14,9 @@
     <array>
         <string>group.com.proxyan.client</string>
     </array>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>TROLLTROLL.com.proxyan.client</string>
+    </array>
 </dict>
 </plist>

@@ -128,7 +128,7 @@ jobs:
             "$APP_PATH"
 
           APP_ENT=$(/usr/bin/codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null)
-          for req in "TROLLTROLL.com.proxyan.client" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client"; do
+          for req in "TROLLTROLL.com.proxyan.client" "TROLLTROLL" "packet-tunnel-provider" "group.com.proxyan.client" "keychain-access-groups"; do
             echo "$APP_ENT" | grep -qF "$req" || { echo "ERROR: Missing $req in ProxyanClient!" >&2; exit 1; }
           done
 
@@ -250,23 +250,20 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v7.0
-          name: "Proxyan Client v7.0 — Fix Lock Screen iOS + Lời bài hát đồng bộ + Nhập Playlist YT + Biểu đồ Tốc độ + Điểm IP Sạch & Mở khóa + Smart Latency & Đổi node nhanh"
+          tag_name: v7.1
+          name: "Proxyan Client v7.1 — Fix triệt để lỗi nhạc dừng sau 1s trên iOS + Lưu API Key vào iOS Keychain (xóa app cài IPA mới không cần nhập lại)"
           body: |
-            Bản phát hành lớn hợp nhất **v7.0** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản sửa lỗi & nâng cấp **v7.1** hợp nhất cho cả iOS (TrollStore) và Android (APK ký sẵn).
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
-            - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
+            - Android (máy mới 64-bit, nhẹ ~39 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v7.0 (iOS + Android):**
-            1. **🔒 Fix triệt để Màn hình khóa iOS & Tai nghe Bluetooth/AirPods**: Khắc phục hoàn toàn lỗi `"iPhone — Không phát"` khi nghe YouTube tắt màn hình (giữ phiên âm thanh chuẩn MediaRemote + ảnh bìa + tua trực tiếp trên Lock Screen + tự dừng khi rút tai nghe / có cuộc gọi đến).
-            2. **🎤 Lời bài hát đồng bộ (Lyrics) + Tốc độ phát (`0.75x–2.0x`) + Hẹn ngủ `"⏹ Hết bài này"`**: Tự tải lời bài hát miễn phí từ LRCLIB và highlight từng câu theo thời gian thực.
-            3. **📋 Nhập Playlist YouTube (`?list=...`) + Tự nối nhạc liên quan (Autoplay) + Phát tiếp theo (`⏭+`)**: Dán link playlist YouTube là kéo nguyên danh sách vào hàng đợi.
-            4. **📈 Biểu đồ Tốc độ thời gian thực (Live Speed Graph) + Thống kê 7/30 ngày + Giới hạn Data ngày**: Vẽ sóng tốc độ ↑/↓ trực tiếp trên Trang chủ, cảnh báo & tùy chọn tự ngắt VPN khi vượt mức dung lượng ngày.
-            5. **🌐 Chấm điểm IP Sạch (0–100) & Kiểm tra Mở khóa sâu**: Phân loại IP Dân cư vs Datacenter/VPS và kiểm tra 1 chạm ChatGPT, Claude, Gemini, Netflix (Full vùng vs Chỉ Originals), TikTok, YouTube, Telegram.
-            6. **⚡ Đổi node nhanh 1 chạm từ thông báo Android + Chế độ danh sách gọn (`☰ Gọn`) + Smart Latency Switch**: Tự chuyển sang node Ghim ★ nhanh hơn nếu ping hiện tại chậm > 400ms.
+            **Điểm mới & sửa lỗi trên v7.1:**
+            - **🎵 Fix triệt để lỗi bấm phát nhạc chạy ~1 giây rồi tự dừng trên iOS**: Loại bỏ xung đột `AVAudioPlayer` vs WebKit audio session và lỗi `interruptionNotification` tự gọi `pauseVideo()`, đặt trình phát WebView kích thước thật sau ảnh bìa kèm `MediaSession` đầy đủ để vừa phát mượt liên tục vừa hiển thị chuẩn trên Màn hình khóa.
+            - **🔐 Lưu YouTube API Key + Bài yêu thích + Playlist vào iOS Keychain (`TROLLTROLL.com.proxyan.client`)**: Từ bản v7.1 trở đi, kể cả khi bạn **xóa hẳn app rồi cài lại IPA phiên bản mới** qua TrollStore, app vẫn tự động nhớ API Key & nhạc yêu thích mà không cần nhập lại! (Đồng thời API Key cũng được kèm trong file Sao lưu / Khôi phục chéo iOS ↔ Android).
+            - **🎛 Tối ưu thanh tua SeekBar iOS**: Chỉ tua khi thả tay kéo, không bao giờ gây khựng hay dừng nhạc giữa chừng.
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

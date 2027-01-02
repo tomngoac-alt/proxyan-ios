@@ -40,8 +40,9 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     private var sleepTimer: Timer?
 
     private var avPlayer: AVPlayer?
-    /// Keeps iOS MediaRemote/Lock Screen bound to ProxyanClient while WKWebView plays YouTube audio
-    private var silentKeepAlivePlayer: AVAudioPlayer?
+    private var audioSessionConfigured: Bool = false
+    private var userRequestedPlay: Bool = false
+    private var lastPlayRequestTime: TimeInterval = 0
     private var loadedVideoId: String = ""
     private var cachedArtworkUrl: String = ""
     private var cachedArtworkImage: UIImage? = nil
@@ -86,18 +87,12 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
 
     override init() {
         super.init()
-        configureAudioSession()
+        configureAudioSessionIfNeeded()
         setupRemoteCommands()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleAppDidEnterBackground),
             name: UIApplication.didEnterBackgroundNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleAppDidEnterBackground),
-            name: UIApplication.willResignActiveNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -121,46 +116,13 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         NotificationCenter.default.removeObserver(self)
         sleepTimer?.invalidate()
         avPlayer?.pause()
-        silentKeepAlivePlayer?.stop()
-    }
-
-    /// Generates a 1-second silent PCM WAV (8kHz mono 16-bit) in memory so iOS MediaRemote binds Lock Screen controls to Proxyan
-    private static func makeSilentWavData() -> Data {
-        let sampleRate: UInt32 = 8000
-        let numSamples: UInt32 = sampleRate
-        let dataSize: UInt32 = numSamples * 2
-        var d = Data(capacity: Int(44 + dataSize))
-        func appendLE(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
-        func appendLE16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
-        d.append(contentsOf: "RIFF".utf8); appendLE(36 + dataSize)
-        d.append(contentsOf: "WAVE".utf8)
-        d.append(contentsOf: "fmt ".utf8); appendLE(16); appendLE16(1); appendLE16(1)
-        appendLE(sampleRate); appendLE(sampleRate * 2); appendLE16(2); appendLE16(16)
-        d.append(contentsOf: "data".utf8); appendLE(dataSize)
-        d.append(Data(count: Int(dataSize)))
-        return d
-    }
-
-    private func startSilentKeepAliveIfNeeded() {
-        configureAudioSession()
-        if silentKeepAlivePlayer == nil {
-            if let player = try? AVAudioPlayer(data: Self.makeSilentWavData()) {
-                player.numberOfLoops = -1
-                player.volume = 0.0001
-                player.prepareToPlay()
-                silentKeepAlivePlayer = player
-            }
-        }
-        if silentKeepAlivePlayer?.isPlaying != true {
-            silentKeepAlivePlayer?.play()
-        }
-    }
-
-    private func stopSilentKeepAlive() {
-        silentKeepAlivePlayer?.pause()
     }
 
     @objc private func handleAudioInterruption(_ note: Notification) {
+        // Only apply AVAudioSession interruption handling to native AVPlayer radio streams.
+        // WKWebView runs in its own WebKit media process and handles call interruptions natively;
+        // pausing WebView here causes a self-interruption loop the moment YouTube starts playing.
+        guard currentTrack?.isLiveRadio == true else { return }
         guard let info = note.userInfo,
               let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
@@ -186,7 +148,6 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
               let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
         if reason == .oldDeviceUnavailable {
-            // Headphones / AirPods disconnected -> auto pause like Apple Music / YouTube Music
             DispatchQueue.main.async {
                 if self.isPlaying { self.pausePlayback() }
             }
@@ -194,25 +155,26 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     }
 
     @objc private func handleAppDidEnterBackground() {
-        guard isPlaying, let cur = currentTrack, !cur.isLiveRadio else { return }
-        startSilentKeepAliveIfNeeded()
+        guard userRequestedPlay, let cur = currentTrack, !cur.isLiveRadio else { return }
         updateNowPlayingInfo()
         let resumeJs = "if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self = self, self.isPlaying else { return }
+            guard let self = self, self.userRequestedPlay else { return }
             self.persistentWebView.evaluateJavaScript(resumeJs, completionHandler: nil)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-            guard let self = self, self.isPlaying else { return }
+            guard let self = self, self.userRequestedPlay else { return }
             self.persistentWebView.evaluateJavaScript(resumeJs, completionHandler: nil)
         }
     }
 
-    func configureAudioSession() {
+    func configureAudioSessionIfNeeded(force: Bool = false) {
+        guard force || !audioSessionConfigured else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
+            audioSessionConfigured = true
         } catch {
             // Non-fatal in simulator
         }
@@ -376,13 +338,15 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     }
 
     func playTrack(_ track: MusicTrack, inList: [MusicTrack]? = nil) {
-        configureAudioSession()
+        configureAudioSessionIfNeeded()
         if let list = inList, !list.isEmpty {
             queue = list
         } else if !queue.contains(where: { $0.id == track.id }) {
             queue.append(track)
         }
         currentTrack = track
+        userRequestedPlay = true
+        lastPlayRequestTime = Date().timeIntervalSince1970
         isPlaying = true
         currentTimeSec = 0
         durationSec = 0
@@ -391,7 +355,6 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         recentTracks = SharedStore.loadMusicRecent()
 
         if track.isLiveRadio {
-            stopSilentKeepAlive()
             stopWebPlayer()
             avPlayer?.pause()
             if let url = URL(string: track.streamUrl) {
@@ -402,7 +365,6 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         } else {
             avPlayer?.pause()
             avPlayer = nil
-            startSilentKeepAliveIfNeeded()
             loadYoutubeInWebView(videoId: track.videoId, title: track.title, channel: track.channel)
         }
         if showLyricsPanel { loadLyricsForCurrent() } else { lyricsResult = nil; lyricsError = "" }
@@ -414,11 +376,11 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     }
 
     func pausePlayback() {
+        userRequestedPlay = false
         isPlaying = false
         if currentTrack?.isLiveRadio == true {
             avPlayer?.pause()
         } else {
-            stopSilentKeepAlive()
             persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
@@ -429,24 +391,24 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             if let first = queue.first ?? tracks.first { playTrack(first) }
             return
         }
-        configureAudioSession()
+        configureAudioSessionIfNeeded()
+        userRequestedPlay = true
+        lastPlayRequestTime = Date().timeIntervalSince1970
         isPlaying = true
         if cur.isLiveRadio {
-            stopSilentKeepAlive()
             avPlayer?.play()
         } else {
-            startSilentKeepAliveIfNeeded()
             persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
     }
 
     func stopAll() {
+        userRequestedPlay = false
         isPlaying = false
         stopAfterCurrentTrack = false
         avPlayer?.pause()
         avPlayer = nil
-        stopSilentKeepAlive()
         stopWebPlayer()
         cancelSleepTimer()
         updateNowPlayingInfo()
@@ -685,6 +647,11 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
               artist: '\(safeChannel)',
               artwork: [{ src: 'https://i.ytimg.com/vi/\(safeId)/hqdefault.jpg', sizes: '480x360', type: 'image/jpeg' }]
             });
+            navigator.mediaSession.setActionHandler('play', function(){ if(window.ytPlayer && window.ytPlayer.playVideo) window.ytPlayer.playVideo(); });
+            navigator.mediaSession.setActionHandler('pause', function(){ if(window.ytPlayer && window.ytPlayer.pauseVideo) window.ytPlayer.pauseVideo(); });
+            navigator.mediaSession.setActionHandler('nexttrack', function(){ window.webkit.messageHandlers.musicBridge.postMessage('next'); });
+            navigator.mediaSession.setActionHandler('previoustrack', function(){ window.webkit.messageHandlers.musicBridge.postMessage('prev'); });
+            navigator.mediaSession.setActionHandler('seekto', function(d){ if(window.ytPlayer && window.ytPlayer.seekTo && d && d.seekTime != null) window.ytPlayer.seekTo(d.seekTime, true); });
           } catch(e){}
         }
         var ytPlayer;
@@ -696,15 +663,22 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             events: {
               onReady: function(e) {
                 try {
-                  e.target.setPlaybackRate(\(speedVal));
+                  if (\(speedVal) !== 1) e.target.setPlaybackRate(\(speedVal));
                   e.target.playVideo();
                 } catch(err){}
               },
               onStateChange: function(e) {
                 try {
-                  if (e.data === 0) window.webkit.messageHandlers.musicBridge.postMessage('ended');
-                  else if (e.data === 1) window.webkit.messageHandlers.musicBridge.postMessage('playing');
-                  else if (e.data === 2) window.webkit.messageHandlers.musicBridge.postMessage('paused');
+                  if (e.data === 0) {
+                    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
+                    window.webkit.messageHandlers.musicBridge.postMessage('ended');
+                  } else if (e.data === 1) {
+                    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+                    window.webkit.messageHandlers.musicBridge.postMessage('playing');
+                  } else if (e.data === 2) {
+                    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+                    window.webkit.messageHandlers.musicBridge.postMessage('paused');
+                  }
                 } catch(err){}
               }
             }
@@ -714,7 +688,12 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
               if (ytPlayer && ytPlayer.getCurrentTime && ytPlayer.getDuration) {
                 var ct = ytPlayer.getCurrentTime() || 0;
                 var dur = ytPlayer.getDuration() || 0;
-                if (dur > 0) window.webkit.messageHandlers.musicBridge.postMessage('time|' + ct.toFixed(1) + '|' + dur.toFixed(1));
+                if (dur > 0) {
+                  if ('mediaSession' in navigator && navigator.mediaSession.setPositionState) {
+                    try { navigator.mediaSession.setPositionState({ duration: dur, playbackRate: \(speedVal), position: Math.min(ct, dur) }); } catch(pe){}
+                  }
+                  window.webkit.messageHandlers.musicBridge.postMessage('time|' + ct.toFixed(1) + '|' + dur.toFixed(1));
+                }
               }
             } catch(err){}
           }, 1000);
@@ -731,11 +710,21 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         DispatchQueue.main.async {
             if str == "ended" {
                 self.playNext(fromEnded: true)
+            } else if str == "next" {
+                self.playNext()
+            } else if str == "prev" {
+                self.playPrevious()
             } else if str == "playing" {
                 self.isPlaying = true
-                if self.currentTrack?.isLiveRadio == false { self.startSilentKeepAliveIfNeeded() }
                 self.updateNowPlayingInfo()
             } else if str == "paused" {
+                // When locking screen or during initial YouTube buffering, do NOT auto-cancel playback
+                let appInBg = UIApplication.shared.applicationState != .active
+                let justStarted = (Date().timeIntervalSince1970 - self.lastPlayRequestTime) < 2.5
+                if self.userRequestedPlay && (appInBg || justStarted) {
+                    self.persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
+                    return
+                }
                 self.isPlaying = false
                 self.updateNowPlayingInfo()
             } else if str.hasPrefix("time|") {
@@ -842,6 +831,8 @@ struct MusicTabView: View {
     @State private var showVideoPlayer: Bool = false
     @State private var newPlaylistName: String = ""
     @State private var importYtPlaylistUrl: String = ""
+    @State private var isDraggingSlider: Bool = false
+    @State private var dragSliderValue: Double = 0
 
     private let categories: [(id: String, label: String)] = [
         ("radio", "📻 Radio Không QC"),
@@ -881,10 +872,10 @@ struct MusicTabView: View {
 
                     if showApiKeyBox {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("YOUTUBE DATA API V3 KEY (LƯU CỤC BỘ TRÊN MÁY)")
+                            Text("YOUTUBE DATA API V3 KEY (TỰ ĐỘNG LƯU KEYCHAIN)")
                                 .font(.system(size: 10.5, weight: .bold))
                                 .foregroundColor(AppTheme.cyanAccent)
-                            Text("Khóa chỉ lưu trên iPhone của bạn để tìm bài hát YouTube. Khuyên giới hạn khóa chỉ dùng cho YouTube Data API v3 trên Google Cloud.")
+                            Text("🔐 Tự động sao lưu an toàn vào iOS Keychain trên máy — kể cả khi bạn xóa app và cài IPA phiên bản mới qua TrollStore, app vẫn tự nhớ API Key không cần nhập lại!")
                                 .font(.system(size: 10.5))
                                 .foregroundColor(AppTheme.textSub)
                             HStack(spacing: 8) {
@@ -979,16 +970,18 @@ struct MusicTabView: View {
                             }
                         }
 
-                        // Keep persistent WebView alive: visible (195pt) when Video mode is ON, 1pt hidden when Cover Art mode is ON
+                        // Keep persistent WebView at full media size (195pt) behind cover art so iOS WebKit recognizes real media for Lock Screen Now Playing
                         let showWeb = (music.currentTrack != nil && music.currentTrack?.isLiveRadio == false && showVideoPlayer)
-                        MusicWebPlayerView(controller: music)
-                            .frame(height: showWeb ? 195 : 1)
-                            .cornerRadius(12)
-                            .clipped()
+                        ZStack {
+                            MusicWebPlayerView(controller: music)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: (music.currentTrack != nil && music.currentTrack?.isLiveRadio == false) ? 195 : 1)
+                                .cornerRadius(14)
+                                .clipped()
+                                .allowsHitTesting(showWeb)
 
-                        if let cur = music.currentTrack {
-                            if !showWeb {
-                                // Large YouTube Music Cover Artwork
+                            if let cur = music.currentTrack, !showWeb {
+                                // Large YouTube Music Cover Artwork layered over full-size WebView
                                 ZStack {
                                     if let artUrl = music.resolvedThumbnailURL(for: cur) {
                                         AsyncImage(url: artUrl) { phase in
@@ -1013,6 +1006,9 @@ struct MusicTabView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.16), lineWidth: 1))
                                 .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 6)
                             }
+                        }
+
+                        if let cur = music.currentTrack {
 
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -1034,19 +1030,28 @@ struct MusicTabView: View {
                             }
                             .padding(.top, 2)
 
-                            // v6.1 Live Seek Bar (01:23 / 03:45) for YouTube tracks
+                            // v6.1/v7.1 Live Seek Bar (01:23 / 03:45) — seeks only on user drag release
                             if !cur.isLiveRadio && music.durationSec > 0 {
                                 VStack(spacing: 2) {
                                     Slider(
                                         value: Binding(
-                                            get: { min(music.currentTimeSec, music.durationSec) },
-                                            set: { music.seekTo($0) }
+                                            get: { isDraggingSlider ? dragSliderValue : min(music.currentTimeSec, music.durationSec) },
+                                            set: { dragSliderValue = $0 }
                                         ),
-                                        in: 0...max(1, music.durationSec)
+                                        in: 0...max(1, music.durationSec),
+                                        onEditingChanged: { editing in
+                                            if editing {
+                                                dragSliderValue = min(music.currentTimeSec, music.durationSec)
+                                                isDraggingSlider = true
+                                            } else {
+                                                isDraggingSlider = false
+                                                music.seekTo(dragSliderValue)
+                                            }
+                                        }
                                     )
                                     .accentColor(AppTheme.emerald)
                                     HStack {
-                                        Text(music.formatCountdown(Int(music.currentTimeSec)))
+                                        Text(music.formatCountdown(Int(isDraggingSlider ? dragSliderValue : music.currentTimeSec)))
                                             .font(.system(size: 10.5, design: .monospaced))
                                             .foregroundColor(Color.white.opacity(0.8))
                                         Spacer()

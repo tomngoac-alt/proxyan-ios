@@ -857,11 +857,12 @@ data class SubscriptionGroup(
 }
 
 data class ProxyanBackupPayload(
-    val version: String = "7.0",
+    val version: String = "7.1",
     val exportedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     val config: ProxyConfigModel,
     val profiles: List<SavedProxyProfile>,
-    val subscriptionGroups: List<SubscriptionGroup>
+    val subscriptionGroups: List<SubscriptionGroup>,
+    val youtubeApiKey: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", version)
@@ -869,6 +870,7 @@ data class ProxyanBackupPayload(
         put("config", config.toJson())
         put("profiles", JSONArray().apply { profiles.forEach { put(it.toJson()) } })
         put("subscriptionGroups", JSONArray().apply { subscriptionGroups.forEach { put(it.toJson()) } })
+        if (!youtubeApiKey.isNullOrBlank()) put("youtubeApiKey", youtubeApiKey)
     }
 
     companion object {
@@ -890,12 +892,14 @@ data class ProxyanBackupPayload(
                     groups.add(SubscriptionGroup.fromJson(item))
                 }
             }
+            val ytKey = if (o.isNull("youtubeApiKey")) null else o.optString("youtubeApiKey", "").trim().ifEmpty { null }
             return ProxyanBackupPayload(
-                version = o.optString("version", "7.0"),
+                version = o.optString("version", "7.1"),
                 exportedAtEpoch = o.optDouble("exportedAtEpoch", System.currentTimeMillis() / 1000.0),
                 config = cfg,
                 profiles = profs,
-                subscriptionGroups = groups
+                subscriptionGroups = groups,
+                youtubeApiKey = ytKey
             )
         }
     }
@@ -1790,7 +1794,12 @@ object SharedStore {
     }
 
     fun exportBackupJson(config: ProxyConfigModel, profiles: List<SavedProxyProfile>, groups: List<SubscriptionGroup>): String {
-        val payload = ProxyanBackupPayload(config = config, profiles = profiles, subscriptionGroups = groups)
+        val payload = ProxyanBackupPayload(
+            config = config,
+            profiles = profiles,
+            subscriptionGroups = groups,
+            youtubeApiKey = youtubeApiKey.ifEmpty { null }
+        )
         return payload.toJson().toString(2)
     }
 
@@ -1803,6 +1812,7 @@ object SharedStore {
         saveConfig(payload.config)
         if (payload.profiles.isNotEmpty()) saveProfiles(payload.profiles)
         saveSubscriptionGroups(payload.subscriptionGroups)
+        if (!payload.youtubeApiKey.isNullOrBlank()) youtubeApiKey = payload.youtubeApiKey
         return payload
     }
 
@@ -2157,9 +2167,9 @@ object SharedStore {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.versionName ?: "7.0"
+            info.versionName ?: "7.1"
         } catch (_: Throwable) {
-            "7.0"
+            "7.1"
         }
     }
 }
