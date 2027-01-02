@@ -26,6 +26,8 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
 
     private var avPlayer: AVPlayer?
     private var loadedVideoId: String = ""
+    private var cachedArtworkUrl: String = ""
+    private var cachedArtworkImage: UIImage? = nil
     private var remoteSetupDone = false
 
     fileprivate lazy var persistentWebView: WKWebView = {
@@ -142,6 +144,14 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         }
     }
 
+    func resolvedThumbnailURL(for track: MusicTrack) -> URL? {
+        if !track.videoId.isEmpty {
+            return URL(string: "https://i.ytimg.com/vi/\(track.videoId)/hqdefault.jpg")
+        }
+        let raw = track.thumbnailUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : URL(string: raw)
+    }
+
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -155,6 +165,23 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         ]
         if sleepRemainingSeconds > 0 {
             info[MPMediaItemPropertyAlbumTitle] = "Hẹn giờ ngủ: \(formatCountdown(sleepRemainingSeconds))"
+        }
+        if let thumbUrl = resolvedThumbnailURL(for: track) {
+            let urlStr = thumbUrl.absoluteString
+            if cachedArtworkUrl == urlStr, let img = cachedArtworkImage {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            } else {
+                URLSession.shared.dataTask(with: thumbUrl) { [weak self] data, _, _ in
+                    guard let self = self, let data = data, let img = UIImage(data: data) else { return }
+                    DispatchQueue.main.async {
+                        self.cachedArtworkUrl = urlStr
+                        self.cachedArtworkImage = img
+                        if self.currentTrack?.id == track.id {
+                            self.updateNowPlayingInfo()
+                        }
+                    }
+                }.resume()
+            }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -460,6 +487,7 @@ struct MusicTabView: View {
     @ObservedObject var music: ProxyanMusicController
     @State private var showApiKeyBox: Bool = false
     @State private var draftApiKey: String = ""
+    @State private var showVideoPlayer: Bool = false
 
     private let categories: [(id: String, label: String)] = [
         ("radio", "📻 Radio Không QC"),
@@ -570,13 +598,24 @@ struct MusicTabView: View {
                         }
                     }
 
-                    // Active Player Card (Official YouTube IFrame Embed + Native Ad-Free Radio)
+                    // Active Player Card (v6.0 YouTube Music Style: Blurred Cover Art + Large Artwork / Video Toggle)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text(music.currentTrack?.isLiveRadio == true ? "📻 ĐANG PHÁT RADIO KHÔNG QUẢNG CÁO (CHẠY NỀN)" : "▶ TRÌNH PHÁT NHẠC NỀN (TẮT MÀN HÌNH VẪN NGHE)")
+                            Text(music.currentTrack?.isLiveRadio == true ? "📻 RADIO KHÔNG QUẢNG CÁO (CHẠY NỀN)" : "🎵 YOUTUBE MUSIC (CHẠY NỀN)")
                                 .font(.system(size: 10.5, weight: .bold))
                                 .foregroundColor(AppTheme.cyanAccent)
                             Spacer()
+                            if let cur = music.currentTrack, !cur.isLiveRadio {
+                                Button(action: { showVideoPlayer.toggle() }) {
+                                    Text(showVideoPlayer ? "🖼 Ảnh bìa" : "📺 Video")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(Color.black.opacity(0.45))
+                                        .cornerRadius(7)
+                                }
+                            }
                             if music.sleepRemainingSeconds > 0 {
                                 Text("🌙 \(music.formatCountdown(music.sleepRemainingSeconds))")
                                     .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -584,31 +623,60 @@ struct MusicTabView: View {
                             }
                         }
 
-                        // Keep WebView alive (height 180 when playing YouTube video, 1px when playing native radio)
+                        // Keep persistent WebView alive: visible (195pt) when Video mode is ON, 1pt hidden when Cover Art mode is ON
+                        let showWeb = (music.currentTrack != nil && music.currentTrack?.isLiveRadio == false && showVideoPlayer)
                         MusicWebPlayerView(controller: music)
-                            .frame(height: (music.currentTrack != nil && music.currentTrack?.isLiveRadio == false) ? 185 : 1)
-                            .cornerRadius(10)
+                            .frame(height: showWeb ? 195 : 1)
+                            .cornerRadius(12)
                             .clipped()
 
                         if let cur = music.currentTrack {
+                            if !showWeb {
+                                // Large YouTube Music Cover Artwork
+                                ZStack {
+                                    if let artUrl = music.resolvedThumbnailURL(for: cur) {
+                                        AsyncImage(url: artUrl) { phase in
+                                            switch phase {
+                                            case .success(let image):
+                                                image
+                                                    .resizable()
+                                                    .aspectRatio(contentMode: .fill)
+                                            default:
+                                                LinearGradient(colors: [AppTheme.primaryBlue.opacity(0.6), AppTheme.cardDark], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                                    .overlay(Image(systemName: cur.isLiveRadio ? "radio.fill" : "music.note").font(.system(size: 44)).foregroundColor(.white.opacity(0.85)))
+                                            }
+                                        }
+                                    } else {
+                                        LinearGradient(colors: [AppTheme.emerald.opacity(0.55), AppTheme.primaryBlue.opacity(0.6)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                            .overlay(Image(systemName: cur.isLiveRadio ? "radio.fill" : "music.note").font(.system(size: 44)).foregroundColor(.white.opacity(0.9)))
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 195)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 6)
+                            }
+
                             HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text(cur.title)
-                                        .font(.system(size: 14, weight: .bold))
+                                        .font(.system(size: 16, weight: .bold))
                                         .foregroundColor(.white)
                                         .lineLimit(2)
                                     Text(cur.channel)
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(AppTheme.textSub)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundColor(Color.white.opacity(0.78))
                                         .lineLimit(1)
                                 }
                                 Spacer()
                                 Button(action: { music.toggleFavorite(cur) }) {
                                     Image(systemName: music.isFavorite(cur) ? "heart.fill" : "heart")
-                                        .font(.system(size: 18))
-                                        .foregroundColor(music.isFavorite(cur) ? .red : AppTheme.textSub)
+                                        .font(.system(size: 20))
+                                        .foregroundColor(music.isFavorite(cur) ? .red : .white.opacity(0.8))
                                 }
                             }
+                            .padding(.top, 2)
 
                             HStack(spacing: 10) {
                                 Button(action: { music.playPrevious() }) {
@@ -715,9 +783,30 @@ struct MusicTabView: View {
                         }
                     }
                     .padding(14)
-                    .background(AppTheme.cardDark)
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
-                    .cornerRadius(14)
+                    .background(
+                        ZStack {
+                            AppTheme.cardDark
+                            if let cur = music.currentTrack, let artUrl = music.resolvedThumbnailURL(for: cur) {
+                                AsyncImage(url: artUrl) { phase in
+                                    if case .success(let img) = phase {
+                                        img
+                                            .resizable()
+                                            .aspectRatio(contentMode: .fill)
+                                            .blur(radius: 26)
+                                            .opacity(0.45)
+                                    }
+                                }
+                                LinearGradient(
+                                    colors: [Color.black.opacity(0.35), AppTheme.cardDark.opacity(0.92)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            }
+                        }
+                        .clipped()
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(16)
 
                     if !music.errorMessage.isEmpty {
                         Text(music.errorMessage)
@@ -741,12 +830,31 @@ struct MusicTabView: View {
                                 Button(action: { music.playTrack(track, inList: music.tracks) }) {
                                     HStack(spacing: 10) {
                                         ZStack {
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .fill(isCur ? AppTheme.emerald : AppTheme.pillDark)
-                                                .frame(width: 42, height: 42)
-                                            Image(systemName: track.isLiveRadio ? "radio.fill" : (isCur ? "waveform" : "music.note"))
-                                                .foregroundColor(.white)
+                                            if let thumbUrl = music.resolvedThumbnailURL(for: track) {
+                                                AsyncImage(url: thumbUrl) { phase in
+                                                    switch phase {
+                                                    case .success(let img):
+                                                        img.resizable().aspectRatio(contentMode: .fill)
+                                                    default:
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .fill(isCur ? AppTheme.emerald : AppTheme.pillDark)
+                                                            .overlay(Image(systemName: "music.note").foregroundColor(.white))
+                                                    }
+                                                }
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .fill(isCur ? AppTheme.emerald : AppTheme.pillDark)
+                                                    .overlay(Image(systemName: track.isLiveRadio ? "radio.fill" : "music.note").foregroundColor(.white))
+                                            }
+                                            if isCur {
+                                                Color.black.opacity(0.35)
+                                                Image(systemName: music.isPlaying ? "waveform" : "pause.fill")
+                                                    .font(.system(size: 15, weight: .bold))
+                                                    .foregroundColor(AppTheme.emerald)
+                                            }
                                         }
+                                        .frame(width: 56, height: 42)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(track.title)
                                                 .font(.system(size: 13, weight: .bold))

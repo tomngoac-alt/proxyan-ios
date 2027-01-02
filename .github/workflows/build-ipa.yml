@@ -250,20 +250,20 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.8
-          name: "Proxyan Client v5.8 — Sửa phát nhạc nền tắt màn hình & giữ trình phát không tải lại + trọn bộ v5.7"
+          tag_name: v6.0
+          name: "Proxyan Client v6.0 — Giao diện YouTube Music ảnh bìa & nền mờ (iOS + Android) + Ảnh bìa màn hình khóa"
           body: |
-            Bản phát hành hợp nhất **v5.8** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v6.0** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Sửa lỗi & nâng cấp trên v5.8:**
-            - **Sửa lỗi nhạc YouTube tự dừng khi tắt màn hình** (chèn script giữ `visibilityState = visible` + tự khôi phục phát nền `AVAudioSession` trên iOS & Android)
-            - **Sửa lỗi mở lại app / chuyển tab bị tải lại video YouTube từ đầu** (giữ 1 `persistentWebView` duy nhất xuyên suốt phiên chạy)
-            - Giữ đầy đủ tính năng v5.7: Per-App Split Tunneling, Preset 1 chạm, Proxy Chain 2 tầng, Định tuyến đa node dịch vụ, Live Traffic Inspector, Cloudflare WARP 1 chạm, Tối ưu toàn bộ Sub, Proxyan Music & Hẹn giờ ngủ tùy chỉnh Phút/Giờ
+            **Điểm mới nổi bật trên v6.0:**
+            - **Giao diện Proxyan Music chuẩn YouTube Music**: hiển thị **ảnh bìa video độ nét cao (`hqdefault`)**, **nền mờ theo màu ảnh bìa (iOS)**, tiêu đề bài hát & tên kênh rõ nét, kèm nút chuyển **🖼 Ảnh bìa / 📺 Video** không tải lại nhạc
+            - **Ảnh bìa từng bài hát trong danh sách** trên cả iOS & Android + **hiển thị ảnh bìa & tiêu đề trên màn hình khóa iPhone** (`MPNowPlayingInfoCenter`)
+            - Giữ trọn bộ tính năng v5.7–v5.8: phát nhạc nền tắt màn hình, hẹn giờ ngủ Phút/Giờ, Per-App Split, Preset 1 chạm, Proxy Chain 2 tầng, Đa node dịch vụ, Live Traffic Inspector, Cloudflare WARP 1 chạm, Tối ưu toàn bộ Sub
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

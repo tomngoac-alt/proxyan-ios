@@ -12,8 +12,8 @@ android {
         applicationId = "com.proxyan.client"
         minSdk = 24
         targetSdk = 34
-        versionCode = 16
-        versionName = "5.8"
+        versionCode = 17
+        versionName = "6.0"
     }
 
     splits {

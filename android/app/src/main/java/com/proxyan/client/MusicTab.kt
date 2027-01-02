@@ -1,8 +1,13 @@
 package com.proxyan.client
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -12,8 +17,55 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+private object MusicThumbCache {
+    private val cache = LruCache<String, Bitmap>(48)
+    private val pool = Executors.newFixedThreadPool(3)
+    private val main = Handler(Looper.getMainLooper())
+
+    fun urlFor(track: MusicTrack): String {
+        if (track.videoId.isNotBlank()) return "https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg"
+        return track.thumbnailUrl.trim()
+    }
+
+    fun load(url: String, into: ImageView) {
+        if (url.isBlank()) return
+        into.tag = url
+        cache.get(url)?.let {
+            into.setImageBitmap(it)
+            return
+        }
+        pool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                if (conn.responseCode in 200..299) {
+                    val bmp = BitmapFactory.decodeStream(conn.inputStream)
+                    if (bmp != null) {
+                        cache.put(url, bmp)
+                        main.post {
+                            if (into.tag == url) into.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+}
+
+private var showAndroidMusicVideo = false
 
 @SuppressLint("SetJavaScriptEnabled")
 fun MainActivity.ensureMusicWebView(): WebView {
@@ -229,11 +281,17 @@ fun MainActivity.buildMusicTab(): View {
         (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
     })
 
-    // Player Card
+    // Player Card (v6.0 YouTube Music Style: Large Cover Artwork + Video Toggle)
     val playerCard = Ui.card(ctx, 14)
     val playerHead = Ui.hRow(ctx)
-    val playerBadgeTv = Ui.sectionTitle(ctx, "▶ TRÌNH PHÁT NHẠC NỀN (TẮT MÀN HÌNH VẪN NGHE)", AppColors.CYAN)
+    val playerBadgeTv = Ui.sectionTitle(ctx, "🎵 YOUTUBE MUSIC (CHẠY NỀN)", AppColors.CYAN)
     Ui.addRowItem(playerHead, playerBadgeTv, 1f)
+    if (MusicController.currentTrack != null && MusicController.currentTrack?.isLiveRadio == false) {
+        playerHead.addView(Ui.smallButton(ctx, if (showAndroidMusicVideo) "🖼 Ảnh bìa" else "📺 Video", AppColors.PILL_DARK, AppColors.TEXT_MAIN, 26) {
+            showAndroidMusicVideo = !showAndroidMusicVideo
+            rebuildCurrentTab()
+        }.apply { Ui.setMargins(this, 0, 0, 6, 0) })
+    }
     val countdownTv = Ui.text(ctx, "", 11f, AppColors.AMBER, bold = true, mono = true).apply {
         gravity = Gravity.END
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -243,18 +301,36 @@ fun MainActivity.buildMusicTab(): View {
 
     // Attach persistent WebView safely into current tab
     (webView.parent as? ViewGroup)?.removeView(webView)
-    val showYtVideo = MusicController.currentTrack != null && MusicController.currentTrack?.isLiveRadio == false
+    val showYtVideo = MusicController.currentTrack != null && MusicController.currentTrack?.isLiveRadio == false && showAndroidMusicVideo
     webView.layoutParams = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
-        if (showYtVideo) Ui.dp(ctx, 185) else Ui.dp(ctx, 1)
+        if (showYtVideo) Ui.dp(ctx, 195) else Ui.dp(ctx, 1)
     ).apply { topMargin = Ui.dp(ctx, 8) }
     playerCard.addView(webView)
 
-    val nowTitleTv = Ui.text(ctx, "", 14f, AppColors.TEXT_MAIN, bold = true).apply {
-        setPadding(0, Ui.dp(ctx, 8), 0, 0)
+    // Large YouTube Music Cover Artwork when in Cover Art mode
+    val curTrackForArt = MusicController.currentTrack
+    if (curTrackForArt != null && !showYtVideo) {
+        val artUrl = MusicThumbCache.urlFor(curTrackForArt)
+        if (artUrl.isNotEmpty()) {
+            val coverIv = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 12)
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 195)).apply {
+                    topMargin = Ui.dp(ctx, 6)
+                }
+            }
+            MusicThumbCache.load(artUrl, coverIv)
+            playerCard.addView(coverIv)
+        }
     }
-    val nowSubTv = Ui.text(ctx, "", 11.5f, AppColors.TEXT_SUB).apply {
-        setPadding(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 8))
+
+    val nowTitleTv = Ui.text(ctx, "", 16f, AppColors.TEXT_MAIN, bold = true).apply {
+        setPadding(0, Ui.dp(ctx, 10), 0, 0)
+    }
+    val nowSubTv = Ui.text(ctx, "", 12.5f, AppColors.TEXT_SUB).apply {
+        setPadding(0, Ui.dp(ctx, 2), 0, Ui.dp(ctx, 10))
     }
     playerCard.addView(nowTitleTv)
     playerCard.addView(nowSubTv)
@@ -387,14 +463,26 @@ fun MainActivity.buildMusicTab(): View {
                 rebuildCurrentTab()
             }
         }
-        val iconBadge = TextView(ctx).apply {
-            text = if (track.isLiveRadio) "📻" else if (isCur) "🔊" else "🎵"
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            background = Ui.roundedBg(ctx, if (isCur) AppColors.EMERALD else AppColors.PILL_DARK, 8)
-            layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 38), Ui.dp(ctx, 38)).apply { rightMargin = Ui.dp(ctx, 10) }
+        val thumbUrl = MusicThumbCache.urlFor(track)
+        if (thumbUrl.isNotEmpty()) {
+            val thumbIv = ImageView(ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 8)
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 56), Ui.dp(ctx, 42)).apply { rightMargin = Ui.dp(ctx, 10) }
+            }
+            MusicThumbCache.load(thumbUrl, thumbIv)
+            rowCard.addView(thumbIv)
+        } else {
+            val iconBadge = TextView(ctx).apply {
+                text = if (track.isLiveRadio) "📻" else if (isCur) "🔊" else "🎵"
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                background = Ui.roundedBg(ctx, if (isCur) AppColors.EMERALD else AppColors.PILL_DARK, 8)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 44), Ui.dp(ctx, 42)).apply { rightMargin = Ui.dp(ctx, 10) }
+            }
+            rowCard.addView(iconBadge)
         }
-        rowCard.addView(iconBadge)
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         col.addView(Ui.text(ctx, track.title, 13f, if (isCur) AppColors.EMERALD else AppColors.TEXT_MAIN, bold = true))
         col.addView(Ui.text(ctx, track.channel, 11f, AppColors.TEXT_SUB))
