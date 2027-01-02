@@ -44,6 +44,31 @@ object VpnManager {
     @Volatile var sessionDown: Long = 0L
     @Volatile var speedUp: Long = 0L
     @Volatile var speedDown: Long = 0L
+    @Volatile var speedHistoryUp: List<Long> = emptyList()
+    @Volatile var speedHistoryDown: List<Long> = emptyList()
+    private val historyLock = Any()
+    private val upDeque = ArrayDeque<Long>()
+    private val downDeque = ArrayDeque<Long>()
+
+    fun recordSpeedSample(up: Long, down: Long) {
+        synchronized(historyLock) {
+            upDeque.addLast(maxOf(0L, up))
+            downDeque.addLast(maxOf(0L, down))
+            while (upDeque.size > 30) upDeque.removeFirst()
+            while (downDeque.size > 30) downDeque.removeFirst()
+            speedHistoryUp = upDeque.toList()
+            speedHistoryDown = downDeque.toList()
+        }
+    }
+
+    fun clearSpeedHistory() {
+        synchronized(historyLock) {
+            upDeque.clear()
+            downDeque.clear()
+            speedHistoryUp = emptyList()
+            speedHistoryDown = emptyList()
+        }
+    }
 
     fun addListener(listener: () -> Unit) {
         listeners.add(listener)
@@ -71,6 +96,7 @@ class ProxyVpnService : VpnService() {
         const val ACTION_START = "com.proxyan.client.action.START"
         const val ACTION_STOP = "com.proxyan.client.action.STOP"
         const val ACTION_RESTART = "com.proxyan.client.action.RESTART"
+        const val ACTION_SWITCH_NEXT_NODE = "com.proxyan.client.action.SWITCH_NEXT_NODE"
         const val NOTIF_CHANNEL = "proxyan_vpn_channel"
         const val NOTIF_ID = 1001
 
@@ -121,9 +147,11 @@ class ProxyVpnService : VpnService() {
     @Volatile private var lastPhysicalNetKey: String = ""
     private var pendingHandoverReset: Runnable? = null
 
-    // Background Auto-Failover Watchdog state (v5.4)
+    // Background Auto-Failover Watchdog state (v5.4) & v7.0 Smart Latency / Data Limit Guard
     private var failoverRunnable: Runnable? = null
     @Volatile private var failoverStrikes: Int = 0
+    @Volatile private var latencyCheckCounter: Int = 0
+    @Volatile private var dataLimitWarnedToday: Boolean = false
     private val failoverBusy = AtomicBoolean(false)
 
     // v5.6: Auto-DPI bypass, schedule guard & smart sleep telemetry
@@ -148,12 +176,42 @@ class ProxyVpnService : VpnService() {
             stopVpnInternal("Người dùng tắt VPN")
             return START_NOT_STICKY
         }
+        if (action == ACTION_SWITCH_NEXT_NODE) {
+            val all = SharedStore.loadProfiles()
+            val curCfg = SharedStore.loadConfig()
+            val pinned = all.filter { it.isPinned }
+            val pool = if (pinned.size >= 2) pinned else all
+            if (pool.size < 2) {
+                VpnManager.infoBanner = "⚡ Cần ít nhất 2 máy chủ để đổi nhanh từ thông báo"
+                VpnManager.notifyChanged()
+                return START_STICKY
+            }
+            val curIdx = pool.indexOfFirst { isSameNode(it.config, curCfg) }
+            val next = pool[(curIdx + 1) % pool.size]
+            val nextCfg = curCfg.copyConfig().apply {
+                protocolType = next.config.protocolType
+                rawUri = next.config.rawUri
+                host = next.config.host
+                port = next.config.port
+                username = next.config.username
+                password = next.config.password
+                nodeSpoofSni = next.config.nodeSpoofSni
+            }
+            SharedStore.saveConfig(nextCfg)
+            val msg = "⚡ Đổi node nhanh: ${next.name}"
+            SharedStore.appendLog(msg)
+            VpnManager.infoBanner = msg
+            VpnManager.notifyChanged()
+        }
 
         startForegroundCompat(buildNotification("Proxyan Client", "Đang kết nối VPN..."))
         VpnManager.status = VpnStatus.CONNECTING
         VpnManager.lastError = null
         VpnManager.speedUp = 0L
         VpnManager.speedDown = 0L
+        VpnManager.clearSpeedHistory()
+        dataLimitWarnedToday = false
+        latencyCheckCounter = 0
         VpnManager.notifyChanged()
         ProxyQuickTileService.requestSync(this)
 
@@ -407,8 +465,10 @@ class ProxyVpnService : VpnService() {
         VpnManager.activeConfigSnapshot = null
         VpnManager.speedUp = 0L
         VpnManager.speedDown = 0L
+        VpnManager.clearSpeedHistory()
         VpnManager.notifyChanged()
         ProxyQuickTileService.requestSync(this)
+        ProxyanWidgetProvider.requestUpdate(this)
         try { stopForeground(true) } catch (_: Throwable) {}
         stopSelf()
     }
@@ -553,14 +613,15 @@ class ProxyVpnService : VpnService() {
     private fun startFailoverWatchdog() {
         stopFailoverWatchdog()
         val snap = VpnManager.activeConfigSnapshot ?: return
-        if (!snap.autoFailover && !snap.autoDpiBypass) return
+        if (!snap.autoFailover && !snap.autoDpiBypass && !snap.smartLatencySwitch) return
         failoverStrikes = 0
+        latencyCheckCounter = 0
         failoverBusy.set(false)
         val r = object : Runnable {
             override fun run() {
                 if (VpnManager.status != VpnStatus.CONNECTED) return
                 val curCfg = VpnManager.activeConfigSnapshot
-                if (curCfg == null || (!curCfg.autoFailover && !curCfg.autoDpiBypass)) return
+                if (curCfg == null || (!curCfg.autoFailover && !curCfg.autoDpiBypass && !curCfg.smartLatencySwitch)) return
                 if (failoverBusy.compareAndSet(false, true)) {
                     bgExec.execute {
                         try {
@@ -584,29 +645,34 @@ class ProxyVpnService : VpnService() {
         failoverBusy.set(false)
     }
 
-    private fun probeThroughActiveTunnel(urlStr: String, timeoutMs: Int = 4000): Boolean {
+    private fun probeThroughActiveTunnelMs(urlStr: String, timeoutMs: Int = 4000): Int? {
         var conn: HttpURLConnection? = null
+        val t0 = System.nanoTime()
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                 setRequestProperty("Cache-Control", "no-cache")
             }
-            conn.responseCode in 200..399
+            if (conn.responseCode in 200..399) {
+                maxOf(1, ((System.nanoTime() - t0) / 1_000_000L).toInt())
+            } else null
         } catch (_: Throwable) {
-            false
+            null
         } finally {
             try { conn?.disconnect() } catch (_: Throwable) {}
         }
     }
 
-    private fun isTunnelAlive(): Boolean {
-        if (probeThroughActiveTunnel("https://www.gstatic.com/generate_204", 3800)) return true
-        return probeThroughActiveTunnel("http://cp.cloudflare.com/generate_204", 3500)
+    private fun measureTunnelLatencyMs(): Int? {
+        probeThroughActiveTunnelMs("https://www.gstatic.com/generate_204", 3800)?.let { return it }
+        return probeThroughActiveTunnelMs("http://cp.cloudflare.com/generate_204", 3500)
     }
+
+    private fun isTunnelAlive(): Boolean = measureTunnelLatencyMs() != null
 
     private fun isSameNode(a: ProxyConfigModel, b: ProxyConfigModel): Boolean {
         if (a.protocolType != b.protocolType) return false
@@ -616,14 +682,83 @@ class ProxyVpnService : VpnService() {
         return a.host == b.host && a.port == b.port
     }
 
+    private fun switchToBestCandidate(curCfg: ProxyConfigModel, maxCandidateMs: Int? = null, reasonPrefix: String = "🛡 Auto-Failover") {
+        val all = SharedStore.loadProfiles()
+        val others = all.filter { !isSameNode(it.config, curCfg) }
+        if (others.isEmpty()) return
+        val ordered = others.filter { it.isPinned } + others.filter { !it.isPinned }
+        val candidates = ordered.take(8)
+
+        var winner: SavedProxyProfile? = null
+        var winnerMs = Int.MAX_VALUE
+
+        val xrayCands = candidates.filter { it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty() }
+        val directCands = candidates.filter { !(it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty()) }
+
+        if (xrayCands.isNotEmpty()) {
+            val map = XrayBridge.pingBatch(xrayCands.map { it.id to it.config }, curCfg, timeoutSec = 4)
+            for (item in xrayCands) {
+                val ms = map[item.id]
+                if (ms != null && ms in 1 until winnerMs) {
+                    winner = item
+                    winnerMs = ms
+                }
+            }
+        }
+        for (item in directCands) {
+            val ms = NetworkChecker.probeHttp204ViaProxySync(item.config, timeoutMs = 3000, protect = true)
+            if (ms != null && ms in 1 until winnerMs) {
+                winner = item
+                winnerMs = ms
+            }
+        }
+
+        val chosen = winner
+        if (chosen == null) {
+            if (maxCandidateMs == null) {
+                SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa có node dự phòng nào sống.")
+            }
+            return
+        }
+        if (maxCandidateMs != null && winnerMs >= maxCandidateMs) return
+
+        val nextCfg = curCfg.copyConfig().apply {
+            protocolType = chosen.config.protocolType
+            rawUri = chosen.config.rawUri
+            host = chosen.config.host
+            port = chosen.config.port
+            username = chosen.config.username
+            password = chosen.config.password
+            nodeSpoofSni = chosen.config.nodeSpoofSni
+        }
+        SharedStore.saveConfig(nextCfg)
+        val msg = "$reasonPrefix: Đã tự chuyển sang ${chosen.name} ($winnerMs ms)"
+        SharedStore.appendLog(msg)
+        VpnManager.infoBanner = msg
+        handler.post {
+            if (VpnManager.status == VpnStatus.CONNECTED) {
+                start(this@ProxyVpnService, restart = true)
+            }
+        }
+    }
+
     private fun checkTunnelAndFailoverIfDead(curCfg: ProxyConfigModel) {
         if (VpnManager.status != VpnStatus.CONNECTED) return
         if (!hasPhysicalInternet()) {
             failoverStrikes = 0
             return
         }
-        if (isTunnelAlive()) {
+        val aliveMs = measureTunnelLatencyMs()
+        if (aliveMs != null) {
             failoverStrikes = 0
+            if (curCfg.smartLatencySwitch) {
+                latencyCheckCounter++
+                if (latencyCheckCounter >= 10 && aliveMs > 400) {
+                    latencyCheckCounter = 0
+                    val targetMax = minOf(220, maxOf(80, aliveMs * 60 / 100))
+                    switchToBestCandidate(curCfg, maxCandidateMs = targetMax, reasonPrefix = "⚡ Smart Latency (cũ ${aliveMs}ms)")
+                }
+            }
             return
         }
         failoverStrikes++
@@ -659,61 +794,7 @@ class ProxyVpnService : VpnService() {
             return
         }
         if (!curCfg.autoFailover) return
-
-        val all = SharedStore.loadProfiles()
-        val others = all.filter { !isSameNode(it.config, curCfg) }
-        if (others.isEmpty()) return
-        val ordered = others.filter { it.isPinned } + others.filter { !it.isPinned }
-        val candidates = ordered.take(8)
-
-        var winner: SavedProxyProfile? = null
-        var winnerMs = Int.MAX_VALUE
-
-        val xrayCands = candidates.filter { it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty() }
-        val directCands = candidates.filter { !(it.config.protocolType.usesXrayCore && it.config.rawUri.isNotEmpty()) }
-
-        if (xrayCands.isNotEmpty()) {
-            val map = XrayBridge.pingBatch(xrayCands.map { it.id to it.config }, curCfg, timeoutSec = 4)
-            for (item in xrayCands) {
-                val ms = map[item.id]
-                if (ms != null && ms in 1 until winnerMs) {
-                    winner = item
-                    winnerMs = ms
-                }
-            }
-        }
-        for (item in directCands) {
-            val ms = NetworkChecker.probeHttp204ViaProxySync(item.config, timeoutMs = 3000, protect = true)
-            if (ms != null && ms in 1 until winnerMs) {
-                winner = item
-                winnerMs = ms
-            }
-        }
-
-        val chosen = winner
-        if (chosen == null) {
-            SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa có node dự phòng nào sống.")
-            return
-        }
-
-        val nextCfg = curCfg.copyConfig().apply {
-            protocolType = chosen.config.protocolType
-            rawUri = chosen.config.rawUri
-            host = chosen.config.host
-            port = chosen.config.port
-            username = chosen.config.username
-            password = chosen.config.password
-            nodeSpoofSni = chosen.config.nodeSpoofSni
-        }
-        SharedStore.saveConfig(nextCfg)
-        val msg = "🛡 Auto-Failover: Đã tự chuyển sang ${chosen.name} ($winnerMs ms)"
-        SharedStore.appendLog(msg)
-        VpnManager.infoBanner = msg
-        handler.post {
-            if (VpnManager.status == VpnStatus.CONNECTED) {
-                start(this@ProxyVpnService, restart = true)
-            }
-        }
+        switchToBestCandidate(curCfg)
     }
 
     // MARK: - Schedule Guard & Smart Sleep (v5.6)
@@ -772,7 +853,24 @@ class ProxyVpnService : VpnService() {
                 prevRx = rx
                 VpnManager.speedUp = du / elapsedSec
                 VpnManager.speedDown = dd / elapsedSec
+                VpnManager.recordSpeedSample(VpnManager.speedUp, VpnManager.speedDown)
                 val cfg = VpnManager.activeConfigSnapshot
+                if (cfg != null && cfg.dailyDataLimitMB > 0) {
+                    val limitBytes = cfg.dailyDataLimitMB.toLong() * 1024L * 1024L
+                    val todayBytes = SharedStore.todayTrafficBytes()
+                    if (todayBytes >= limitBytes) {
+                        if (!dataLimitWarnedToday) {
+                            dataLimitWarnedToday = true
+                            val warnMsg = "⚠ Đã đạt hạn mức Data ngày (${cfg.dailyDataLimitMB} MB)"
+                            SharedStore.appendLog(warnMsg)
+                            VpnManager.infoBanner = warnMsg
+                        }
+                        if (cfg.autoStopOnDataLimit) {
+                            stopVpnInternal("Đã đạt hạn mức Data ngày (${cfg.dailyDataLimitMB} MB)")
+                            return
+                        }
+                    }
+                }
                 val smartSleep = cfg?.smartSleep == true
                 if (telemetryTick % 2 == 0 || telemetryTick == 1) {
                     if (cfg != null) {
@@ -817,6 +915,8 @@ class ProxyVpnService : VpnService() {
         val openPending = PendingIntent.getActivity(this, 1, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stopIntent = Intent(this, ProxyVpnService::class.java).setAction(ACTION_STOP)
         val stopPending = PendingIntent.getService(this, 2, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val switchIntent = Intent(this, ProxyVpnService::class.java).setAction(ACTION_SWITCH_NEXT_NODE)
+        val switchPending = PendingIntent.getService(this, 3, switchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, NOTIF_CHANNEL)
             .setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title)
@@ -826,6 +926,7 @@ class ProxyVpnService : VpnService() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, "⚡ Đổi node", switchPending)
             .addAction(0, "Ngắt kết nối", stopPending)
             .build()
     }

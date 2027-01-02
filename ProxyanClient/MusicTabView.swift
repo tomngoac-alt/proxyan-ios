@@ -20,8 +20,18 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     @Published var errorMessage: String = ""
     @Published var repeatOne: Bool = false
     @Published var shuffleEnabled: Bool = false
+    @Published var autoplayRelated: Bool = true
+    @Published var stopAfterCurrentTrack: Bool = false
+    @Published var playbackSpeed: Double = 1.0
     @Published var currentTimeSec: Double = 0
     @Published var durationSec: Double = 0
+
+    // v7.0 Synced Lyrics & Playlist import
+    @Published var lyricsResult: LyricsResult? = nil
+    @Published var isLoadingLyrics: Bool = false
+    @Published var lyricsError: String = ""
+    @Published var showLyricsPanel: Bool = false
+    @Published var isImportingPlaylist: Bool = false
 
     // Custom sleep timer (supports both minutes and hours)
     @Published var sleepRemainingSeconds: Int = 0
@@ -30,10 +40,14 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     private var sleepTimer: Timer?
 
     private var avPlayer: AVPlayer?
+    /// Keeps iOS MediaRemote/Lock Screen bound to ProxyanClient while WKWebView plays YouTube audio
+    private var silentKeepAlivePlayer: AVAudioPlayer?
     private var loadedVideoId: String = ""
     private var cachedArtworkUrl: String = ""
     private var cachedArtworkImage: UIImage? = nil
     private var remoteSetupDone = false
+    private var lastNowPlayingTimeUpdate: TimeInterval = 0
+    private var pausedByInterruption: Bool = false
 
     fileprivate lazy var persistentWebView: WKWebView = {
         let cfg = WKWebViewConfiguration()
@@ -86,17 +100,103 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             name: UIApplication.willResignActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        DispatchQueue.main.async {
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+        }
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
         sleepTimer?.invalidate()
         avPlayer?.pause()
+        silentKeepAlivePlayer?.stop()
+    }
+
+    /// Generates a 1-second silent PCM WAV (8kHz mono 16-bit) in memory so iOS MediaRemote binds Lock Screen controls to Proxyan
+    private static func makeSilentWavData() -> Data {
+        let sampleRate: UInt32 = 8000
+        let numSamples: UInt32 = sampleRate
+        let dataSize: UInt32 = numSamples * 2
+        var d = Data(capacity: Int(44 + dataSize))
+        func appendLE(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        func appendLE16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: "RIFF".utf8); appendLE(36 + dataSize)
+        d.append(contentsOf: "WAVE".utf8)
+        d.append(contentsOf: "fmt ".utf8); appendLE(16); appendLE16(1); appendLE16(1)
+        appendLE(sampleRate); appendLE(sampleRate * 2); appendLE16(2); appendLE16(16)
+        d.append(contentsOf: "data".utf8); appendLE(dataSize)
+        d.append(Data(count: Int(dataSize)))
+        return d
+    }
+
+    private func startSilentKeepAliveIfNeeded() {
+        configureAudioSession()
+        if silentKeepAlivePlayer == nil {
+            if let player = try? AVAudioPlayer(data: Self.makeSilentWavData()) {
+                player.numberOfLoops = -1
+                player.volume = 0.0001
+                player.prepareToPlay()
+                silentKeepAlivePlayer = player
+            }
+        }
+        if silentKeepAlivePlayer?.isPlaying != true {
+            silentKeepAlivePlayer?.play()
+        }
+    }
+
+    private func stopSilentKeepAlive() {
+        silentKeepAlivePlayer?.pause()
+    }
+
+    @objc private func handleAudioInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        DispatchQueue.main.async {
+            if type == .began {
+                if self.isPlaying {
+                    self.pausedByInterruption = true
+                    self.pausePlayback()
+                }
+            } else if type == .ended {
+                let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let opts = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+                if self.pausedByInterruption && opts.contains(.shouldResume) {
+                    self.pausedByInterruption = false
+                    self.resumePlayback()
+                }
+            }
+        }
+    }
+
+    @objc private func handleAudioRouteChange(_ note: Notification) {
+        guard let info = note.userInfo,
+              let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        if reason == .oldDeviceUnavailable {
+            // Headphones / AirPods disconnected -> auto pause like Apple Music / YouTube Music
+            DispatchQueue.main.async {
+                if self.isPlaying { self.pausePlayback() }
+            }
+        }
     }
 
     @objc private func handleAppDidEnterBackground() {
         guard isPlaying, let cur = currentTrack, !cur.isLiveRadio else { return }
-        configureAudioSession()
+        startSilentKeepAliveIfNeeded()
+        updateNowPlayingInfo()
         let resumeJs = "if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self = self, self.isPlaying else { return }
@@ -147,6 +247,12 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             self?.playPrevious()
             return .success
         }
+        cc.changePlaybackPositionCommand.isEnabled = true
+        cc.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            self?.seekTo(posEvent.positionTime)
+            return .success
+        }
     }
 
     func resolvedThumbnailURL(for track: MusicTrack) -> URL? {
@@ -165,11 +271,17 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.channel,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Float(playbackSpeed) : 0.0,
             MPNowPlayingInfoPropertyIsLiveStream: track.isLiveRadio
         ]
+        if !track.isLiveRadio && durationSec > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = durationSec
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTimeSec
+        }
         if sleepRemainingSeconds > 0 {
             info[MPMediaItemPropertyAlbumTitle] = "Hẹn giờ ngủ: \(formatCountdown(sleepRemainingSeconds))"
+        } else if stopAfterCurrentTrack {
+            info[MPMediaItemPropertyAlbumTitle] = "Sẽ tắt sau bài này"
         }
         if let thumbUrl = resolvedThumbnailURL(for: track) {
             let urlStr = thumbUrl.absoluteString
@@ -279,6 +391,7 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         recentTracks = SharedStore.loadMusicRecent()
 
         if track.isLiveRadio {
+            stopSilentKeepAlive()
             stopWebPlayer()
             avPlayer?.pause()
             if let url = URL(string: track.streamUrl) {
@@ -289,8 +402,10 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         } else {
             avPlayer?.pause()
             avPlayer = nil
-            loadYoutubeInWebView(videoId: track.videoId)
+            startSilentKeepAliveIfNeeded()
+            loadYoutubeInWebView(videoId: track.videoId, title: track.title, channel: track.channel)
         }
+        if showLyricsPanel { loadLyricsForCurrent() } else { lyricsResult = nil; lyricsError = "" }
         updateNowPlayingInfo()
     }
 
@@ -303,6 +418,7 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         if currentTrack?.isLiveRadio == true {
             avPlayer?.pause()
         } else {
+            stopSilentKeepAlive()
             persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
@@ -316,8 +432,10 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         configureAudioSession()
         isPlaying = true
         if cur.isLiveRadio {
+            stopSilentKeepAlive()
             avPlayer?.play()
         } else {
+            startSilentKeepAliveIfNeeded()
             persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
@@ -325,8 +443,10 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
 
     func stopAll() {
         isPlaying = false
+        stopAfterCurrentTrack = false
         avPlayer?.pause()
         avPlayer = nil
+        stopSilentKeepAlive()
         stopWebPlayer()
         cancelSleepTimer()
         updateNowPlayingInfo()
@@ -336,24 +456,70 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         let clamped = max(0, seconds)
         currentTimeSec = clamped
         persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.seekTo){window.ytPlayer.seekTo(\(clamped), true);}", completionHandler: nil)
+        updateNowPlayingInfo()
     }
 
-    func createPlaylist(name: String) {
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        playlists.insert(MusicPlaylist(name: clean), at: 0)
-        SharedStore.saveMusicPlaylists(playlists)
+    func setPlaybackSpeed(_ speed: Double) {
+        playbackSpeed = speed
+        persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.setPlaybackRate){window.ytPlayer.setPlaybackRate(\(speed));}", completionHandler: nil)
+        updateNowPlayingInfo()
     }
 
-    func addTrack(_ track: MusicTrack, toPlaylistId pid: String) {
-        guard let idx = playlists.firstIndex(where: { $0.id == pid }) else { return }
-        if !playlists[idx].tracks.contains(where: { $0.id == track.id }) {
-            playlists[idx].tracks.insert(track, at: 0)
-            SharedStore.saveMusicPlaylists(playlists)
+    func addToPlayNext(_ track: MusicTrack) {
+        queue.removeAll { $0.id == track.id }
+        if let cur = currentTrack, let idx = queue.firstIndex(where: { $0.id == cur.id }) {
+            queue.insert(track, at: min(idx + 1, queue.count))
+        } else {
+            queue.insert(track, at: 0)
         }
     }
 
-    func playNext() {
+    func loadLyricsForCurrent() {
+        guard let cur = currentTrack else { return }
+        isLoadingLyrics = true
+        lyricsError = ""
+        lyricsResult = nil
+        NetworkChecker.fetchLyrics(title: cur.title, artist: cur.channel) { [weak self] res in
+            guard let self = self else { return }
+            self.isLoadingLyrics = false
+            switch res {
+            case .success(let lyr): self.lyricsResult = lyr
+            case .failure(let err): self.lyricsError = err.localizedDescription
+            }
+        }
+    }
+
+    func importYoutubePlaylist(urlOrId: String, name: String) {
+        guard !isImportingPlaylist else { return }
+        isImportingPlaylist = true
+        errorMessage = ""
+        NetworkChecker.fetchYoutubePlaylist(apiKey: apiKey, playlistUrlOrId: urlOrId) { [weak self] res in
+            guard let self = self else { return }
+            self.isImportingPlaylist = false
+            switch res {
+            case .success(let list):
+                guard !list.isEmpty else {
+                    self.errorMessage = "Playlist trống hoặc không công khai."
+                    return
+                }
+                let plName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "YouTube Playlist (\(list.count))" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let newPl = MusicPlaylist(name: plName, tracks: list)
+                self.playlists.insert(newPl, at: 0)
+                SharedStore.saveMusicPlaylists(self.playlists)
+                self.tracks = list
+                self.queue = list
+            case .failure(let err):
+                self.errorMessage = err.localizedDescription
+            }
+        }
+    }
+
+    func playNext(fromEnded: Bool = false) {
+        if fromEnded && stopAfterCurrentTrack {
+            stopAfterCurrentTrack = false
+            stopAll()
+            return
+        }
         guard !queue.isEmpty else { return }
         if repeatOne, let cur = currentTrack {
             playTrack(cur)
@@ -370,8 +536,41 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             playTrack(queue[0])
             return
         }
+        let isLast = (idx == queue.count - 1)
+        if fromEnded && isLast && autoplayRelated && !cur.isLiveRadio && !apiKey.isEmpty {
+            let q = NetworkChecker.cleanSongQuery(title: cur.title, artist: cur.channel)
+            NetworkChecker.fetchYoutubeMusic(apiKey: apiKey, query: q) { [weak self] res in
+                guard let self = self else { return }
+                if case .success(let related) = res {
+                    let existingIds = Set(self.queue.map { $0.id })
+                    let fresh = related.filter { !existingIds.contains($0.id) }
+                    if let firstFresh = fresh.first {
+                        self.queue.append(contentsOf: fresh.prefix(8))
+                        self.playTrack(firstFresh)
+                        return
+                    }
+                }
+                self.playTrack(self.queue[0])
+            }
+            return
+        }
         let nextIdx = (idx + 1) % queue.count
         playTrack(queue[nextIdx])
+    }
+
+    func createPlaylist(name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        playlists.insert(MusicPlaylist(name: clean), at: 0)
+        SharedStore.saveMusicPlaylists(playlists)
+    }
+
+    func addTrack(_ track: MusicTrack, toPlaylistId pid: String) {
+        guard let idx = playlists.firstIndex(where: { $0.id == pid }) else { return }
+        if !playlists[idx].tracks.contains(where: { $0.id == track.id }) {
+            playlists[idx].tracks.insert(track, at: 0)
+            SharedStore.saveMusicPlaylists(playlists)
+        }
     }
 
     func playPrevious() {
@@ -455,7 +654,7 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         persistentWebView.loadHTMLString("<html><body style='background:#0B1324'></body></html>", baseURL: nil)
     }
 
-    private func loadYoutubeInWebView(videoId: String) {
+    private func loadYoutubeInWebView(videoId: String, title: String = "", channel: String = "") {
         let safeId = videoId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
         guard !safeId.isEmpty else { return }
         if loadedVideoId == safeId {
@@ -463,6 +662,9 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             return
         }
         loadedVideoId = safeId
+        let safeTitle = title.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "'", with: "")
+        let safeChannel = channel.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "'", with: "")
+        let speedVal = playbackSpeed
         let html = """
         <!DOCTYPE html>
         <html>
@@ -476,6 +678,15 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         <div id="player"></div>
         <script src="https://www.youtube.com/iframe_api"></script>
         <script>
+        if ('mediaSession' in navigator) {
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: '\(safeTitle)',
+              artist: '\(safeChannel)',
+              artwork: [{ src: 'https://i.ytimg.com/vi/\(safeId)/hqdefault.jpg', sizes: '480x360', type: 'image/jpeg' }]
+            });
+          } catch(e){}
+        }
         var ytPlayer;
         function onYouTubeIframeAPIReady() {
           ytPlayer = new YT.Player('player', {
@@ -483,7 +694,12 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             videoId: '\(safeId)',
             playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1, enablejsapi: 1 },
             events: {
-              onReady: function(e) { try { e.target.playVideo(); } catch(err){} },
+              onReady: function(e) {
+                try {
+                  e.target.setPlaybackRate(\(speedVal));
+                  e.target.playVideo();
+                } catch(err){}
+              },
               onStateChange: function(e) {
                 try {
                   if (e.data === 0) window.webkit.messageHandlers.musicBridge.postMessage('ended');
@@ -514,9 +730,10 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         guard let str = message.body as? String else { return }
         DispatchQueue.main.async {
             if str == "ended" {
-                self.playNext()
+                self.playNext(fromEnded: true)
             } else if str == "playing" {
                 self.isPlaying = true
+                if self.currentTrack?.isLiveRadio == false { self.startSilentKeepAliveIfNeeded() }
                 self.updateNowPlayingInfo()
             } else if str == "paused" {
                 self.isPlaying = false
@@ -524,8 +741,14 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             } else if str.hasPrefix("time|") {
                 let parts = str.split(separator: "|")
                 if parts.count == 3, let ct = Double(parts[1]), let dur = Double(parts[2]), dur > 0 {
+                    let durChanged = abs(self.durationSec - dur) > 1.0
                     self.currentTimeSec = ct
                     self.durationSec = dur
+                    let now = Date().timeIntervalSince1970
+                    if durChanged || (now - self.lastNowPlayingTimeUpdate) >= 5.0 {
+                        self.lastNowPlayingTimeUpdate = now
+                        self.updateNowPlayingInfo()
+                    }
                 }
             }
         }
@@ -618,6 +841,7 @@ struct MusicTabView: View {
     @State private var draftApiKey: String = ""
     @State private var showVideoPlayer: Bool = false
     @State private var newPlaylistName: String = ""
+    @State private var importYtPlaylistUrl: String = ""
 
     private let categories: [(id: String, label: String)] = [
         ("radio", "📻 Radio Không QC"),
@@ -874,6 +1098,88 @@ struct MusicTabView: View {
                                         .cornerRadius(9)
                                 }
                             }
+
+                            // v7.0 Playback Speed, Synced Lyrics & Autoplay Row
+                            HStack(spacing: 6) {
+                                Button(action: {
+                                    music.showLyricsPanel.toggle()
+                                    if music.showLyricsPanel && music.lyricsResult == nil {
+                                        music.loadLyricsForCurrent()
+                                    }
+                                }) {
+                                    Text(music.showLyricsPanel ? "🎤 Ẩn lời" : "🎤 Lời bài hát")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(music.showLyricsPanel ? AppTheme.emerald : Color.black.opacity(0.45))
+                                        .cornerRadius(8)
+                                }
+                                if !cur.isLiveRadio {
+                                    Menu {
+                                        ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { sp in
+                                            Button(String(format: "%.2gx", sp)) { music.setPlaybackSpeed(sp) }
+                                        }
+                                    } label: {
+                                        Text(String(format: "⏩ %.2gx", music.playbackSpeed))
+                                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                            .foregroundColor(AppTheme.cyanAccent)
+                                            .padding(.horizontal, 9)
+                                            .frame(height: 30)
+                                            .background(Color.black.opacity(0.45))
+                                            .cornerRadius(8)
+                                    }
+                                }
+                                Spacer()
+                                Button(action: { music.autoplayRelated.toggle() }) {
+                                    Text(music.autoplayRelated ? "∞ Autoplay ON" : "∞ Autoplay OFF")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(music.autoplayRelated ? AppTheme.emerald : AppTheme.textSub)
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 30)
+                                        .background(Color.black.opacity(0.45))
+                                        .cornerRadius(8)
+                                }
+                            }
+
+                            if music.showLyricsPanel {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    if music.isLoadingLyrics {
+                                        Text("⏳ Đang tìm lời bài hát trên LRCLIB...")
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(AppTheme.cyanAccent)
+                                    } else if let lyr = music.lyricsResult {
+                                        Text(lyr.isSynced ? "🎤 LỜI ĐỒNG BỘ (SYNCED LYRICS)" : "🎤 LỜI BÀI HÁT")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(AppTheme.emerald)
+                                        ScrollView {
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                if lyr.isSynced {
+                                                    let activeIdx = lyr.lines.lastIndex(where: { $0.timeSec <= music.currentTimeSec + 0.4 }) ?? -1
+                                                    ForEach(Array(lyr.lines.enumerated()), id: \.offset) { idx, ln in
+                                                        Text(ln.text)
+                                                            .font(.system(size: idx == activeIdx ? 14 : 12, weight: idx == activeIdx ? .bold : .regular))
+                                                            .foregroundColor(idx == activeIdx ? AppTheme.emerald : Color.white.opacity(0.68))
+                                                    }
+                                                } else {
+                                                    Text(lyr.plainText)
+                                                        .font(.system(size: 12))
+                                                        .foregroundColor(.white.opacity(0.9))
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .frame(maxHeight: 170)
+                                    } else if !music.lyricsError.isEmpty {
+                                        Text(music.lyricsError)
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(AppTheme.amber)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color.black.opacity(0.5))
+                                .cornerRadius(10)
+                            }
                         } else {
                             Text("Chọn 1 đài Radio Không QC 24/7 bên dưới hoặc tìm bài hát YouTube để bắt đầu phát nhạc nền.")
                                 .font(.system(size: 12))
@@ -902,7 +1208,15 @@ struct MusicTabView: View {
                                 sleepPresetBtn("15 phút", mins: 15)
                                 sleepPresetBtn("30 phút", mins: 30)
                                 sleepPresetBtn("1 giờ", mins: 60)
-                                sleepPresetBtn("2 giờ", mins: 120)
+                                Button(action: { music.stopAfterCurrentTrack.toggle() }) {
+                                    Text(music.stopAfterCurrentTrack ? "⏹ Hết bài ✓" : "⏹ Hết bài")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 30)
+                                        .background(music.stopAfterCurrentTrack ? AppTheme.amber : AppTheme.pillDark)
+                                        .cornerRadius(7)
+                                }
                             }
 
                             HStack(spacing: 8) {
@@ -1003,6 +1317,27 @@ struct MusicTabView: View {
                                 .background(AppTheme.emerald)
                                 .cornerRadius(8)
                             }
+                            HStack(spacing: 8) {
+                                TextField("Dán link Playlist YouTube (?list=...)", text: $importYtPlaylistUrl)
+                                    .autocapitalization(.none)
+                                    .disableAutocorrection(true)
+                                    .padding(9)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                Button(music.isImportingPlaylist ? "⏳" : "📥 Nhập YT") {
+                                    music.importYoutubePlaylist(urlOrId: importYtPlaylistUrl, name: newPlaylistName)
+                                    importYtPlaylistUrl = ""
+                                    newPlaylistName = ""
+                                }
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .frame(height: 36)
+                                .background(AppTheme.primaryBlue)
+                                .cornerRadius(8)
+                                .disabled(music.isImportingPlaylist || importYtPlaylistUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                            }
                             ForEach(music.playlists) { pl in
                                 HStack {
                                     Button(action: {
@@ -1093,6 +1428,12 @@ struct MusicTabView: View {
                                         }
                                         Spacer()
                                     }
+                                }
+                                Button(action: { music.addToPlayNext(track) }) {
+                                    Text("⏭+")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(AppTheme.cyanAccent)
+                                        .padding(6)
                                 }
                                 Button(action: { music.toggleFavorite(track) }) {
                                     Image(systemName: music.isFavorite(track) ? "heart.fill" : "heart")

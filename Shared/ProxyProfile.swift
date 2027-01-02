@@ -322,6 +322,52 @@ public enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+public struct LyricLine: Identifiable, Equatable {
+    public let id: String
+    public let timeSec: Double
+    public let text: String
+
+    public init(timeSec: Double, text: String) {
+        self.id = String(format: "%.2f|%@", timeSec, text)
+        self.timeSec = timeSec
+        self.text = text
+    }
+}
+
+public struct LyricsResult: Equatable {
+    public let lines: [LyricLine]
+    public let plainText: String
+    public let isSynced: Bool
+    public let sourceTrack: String
+
+    public static func parseLrc(_ lrc: String, sourceTrack: String) -> LyricsResult {
+        var parsed: [LyricLine] = []
+        let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)"#
+        let rx = try? NSRegularExpression(pattern: pattern)
+        for rawLine in lrc.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let rx = rx else { continue }
+            let ns = trimmed as NSString
+            if let m = rx.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)),
+               m.numberOfRanges >= 5 {
+                let minVal = Double(ns.substring(with: m.range(at: 1))) ?? 0
+                let secVal = Double(ns.substring(with: m.range(at: 2))) ?? 0
+                var fracVal: Double = 0
+                if m.range(at: 3).location != NSNotFound {
+                    let fracStr = ns.substring(with: m.range(at: 3))
+                    fracVal = (Double(fracStr) ?? 0) / (fracStr.count == 3 ? 1000.0 : (fracStr.count == 2 ? 100.0 : 10.0))
+                }
+                let text = ns.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty {
+                    parsed.append(LyricLine(timeSec: minVal * 60.0 + secVal + fracVal, text: text))
+                }
+            }
+        }
+        parsed.sort { $0.timeSec < $1.timeSec }
+        return LyricsResult(lines: parsed, plainText: parsed.map { $0.text }.joined(separator: "\n"), isSynced: !parsed.isEmpty, sourceTrack: sourceTrack)
+    }
+}
+
 public struct CarrierProfileInfo: Equatable {
     public let carrierName: String
     public let recommendedSni: String
@@ -457,6 +503,11 @@ public struct ProxyConfigModel: Codable, Equatable {
     public var serviceMediaProfileId: String
     public var serviceSocialProfileId: String
     public var enableTrafficInspector: Bool
+    // v7.0: Compact Server List, Smart Latency Switch, Daily Data Limit Guard
+    public var compactServerList: Bool
+    public var smartLatencySwitch: Bool
+    public var dailyDataLimitMB: Int
+    public var autoStopOnDataLimit: Bool
 
     public init(
         protocolType: ProxyProtocol = .socks5,
@@ -517,7 +568,11 @@ public struct ProxyConfigModel: Codable, Equatable {
         serviceAiProfileId: String = "",
         serviceMediaProfileId: String = "",
         serviceSocialProfileId: String = "",
-        enableTrafficInspector: Bool = false
+        enableTrafficInspector: Bool = false,
+        compactServerList: Bool = false,
+        smartLatencySwitch: Bool = false,
+        dailyDataLimitMB: Int = 0,
+        autoStopOnDataLimit: Bool = false
     ) {
         self.protocolType = protocolType
         self.rawUri = rawUri
@@ -578,6 +633,10 @@ public struct ProxyConfigModel: Codable, Equatable {
         self.serviceMediaProfileId = serviceMediaProfileId
         self.serviceSocialProfileId = serviceSocialProfileId
         self.enableTrafficInspector = enableTrafficInspector
+        self.compactServerList = compactServerList
+        self.smartLatencySwitch = smartLatencySwitch
+        self.dailyDataLimitMB = max(0, dailyDataLimitMB)
+        self.autoStopOnDataLimit = autoStopOnDataLimit
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -592,6 +651,7 @@ public struct ProxyConfigModel: Codable, Equatable {
         case dnsPrivacyMode, enableFakeDns, adBlockLevel, allowDomains, hideLogSecrets, gamingMode, smartSleep
         case perAppMode, perAppPackages, chainEnabled, chainEntryProfileId
         case serviceRoutingEnabled, serviceAiProfileId, serviceMediaProfileId, serviceSocialProfileId, enableTrafficInspector
+        case compactServerList, smartLatencySwitch, dailyDataLimitMB, autoStopOnDataLimit
     }
 
     /// Backward-compatible decoder so v4.1-v5.5 saved profiles upgrade seamlessly to v5.6
@@ -658,6 +718,10 @@ public struct ProxyConfigModel: Codable, Equatable {
         serviceMediaProfileId = try c.decodeIfPresent(String.self, forKey: .serviceMediaProfileId) ?? ""
         serviceSocialProfileId = try c.decodeIfPresent(String.self, forKey: .serviceSocialProfileId) ?? ""
         enableTrafficInspector = try c.decodeIfPresent(Bool.self, forKey: .enableTrafficInspector) ?? false
+        compactServerList = try c.decodeIfPresent(Bool.self, forKey: .compactServerList) ?? false
+        smartLatencySwitch = try c.decodeIfPresent(Bool.self, forKey: .smartLatencySwitch) ?? false
+        dailyDataLimitMB = max(0, try c.decodeIfPresent(Int.self, forKey: .dailyDataLimitMB) ?? 0)
+        autoStopOnDataLimit = try c.decodeIfPresent(Bool.self, forKey: .autoStopOnDataLimit) ?? false
     }
 
     /// Checks if routing/tunnel/DPI/SNI rules differ between two configs (used to prompt 1-tap reconnect)
@@ -706,7 +770,10 @@ public struct ProxyConfigModel: Codable, Equatable {
             serviceAiProfileId != other.serviceAiProfileId ||
             serviceMediaProfileId != other.serviceMediaProfileId ||
             serviceSocialProfileId != other.serviceSocialProfileId ||
-            enableTrafficInspector != other.enableTrafficInspector
+            enableTrafficInspector != other.enableTrafficInspector ||
+            smartLatencySwitch != other.smartLatencySwitch ||
+            dailyDataLimitMB != other.dailyDataLimitMB ||
+            autoStopOnDataLimit != other.autoStopOnDataLimit
     }
 
     public func toShareLink(name: String? = nil) -> String {
@@ -889,7 +956,7 @@ public struct ProxyanBackupPayload: Codable {
     public let subscriptionGroups: [SubscriptionGroup]
 
     public init(
-        version: String = "5.7",
+        version: String = "7.0",
         exportedAtEpoch: TimeInterval = Date().timeIntervalSince1970,
         config: ProxyConfigModel,
         profiles: [SavedProxyProfile],
@@ -2695,6 +2762,7 @@ public enum SharedStore {
     private static let keyMusicRecent = "proxyan_ios_music_recent_v61"
     private static let keyMusicPlaylists = "proxyan_ios_music_playlists_v61"
     private static let keyAppThemeMode = "proxyan_ios_theme_mode_v61"
+    private static let keyDailyTrafficMap = "proxyan_ios_daily_traffic_v70"
     private static let logFileName = "proxyan_ios.log"
     private static let accessLogFileName = "xray_access.log"
 
@@ -2845,13 +2913,54 @@ public enum SharedStore {
         let newDown = oldDown &+ deltaDown
         sharedDefaults.set(Int64(bitPattern: newUp), forKey: keyLifetimeUp)
         sharedDefaults.set(Int64(bitPattern: newDown), forKey: keyLifetimeDown)
+        // v7.0: record into daily traffic history (last 30 days)
+        let dayKey = dayKeyFormatter.string(from: Date())
+        var dayMap = (sharedDefaults.dictionary(forKey: keyDailyTrafficMap) as? [String: Int64]) ?? [:]
+        let prevDay = UInt64(max(0, dayMap[dayKey] ?? 0))
+        dayMap[dayKey] = Int64(bitPattern: prevDay &+ deltaUp &+ deltaDown)
+        if dayMap.count > 35 {
+            let sortedKeys = dayMap.keys.sorted()
+            for oldK in sortedKeys.prefix(dayMap.count - 30) { dayMap.removeValue(forKey: oldK) }
+        }
+        sharedDefaults.set(dayMap, forKey: keyDailyTrafficMap)
         ioLock.unlock()
+    }
+
+    private static let dayKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f
+    }()
+
+    public static func todayTrafficBytes() -> UInt64 {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let dayKey = dayKeyFormatter.string(from: Date())
+        let dayMap = (sharedDefaults.dictionary(forKey: keyDailyTrafficMap) as? [String: Int64]) ?? [:]
+        return UInt64(max(0, dayMap[dayKey] ?? 0))
+    }
+
+    public static func lastDaysTrafficBytes(_ days: Int) -> UInt64 {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let dayMap = (sharedDefaults.dictionary(forKey: keyDailyTrafficMap) as? [String: Int64]) ?? [:]
+        let cal = Calendar.current
+        var total: UInt64 = 0
+        for offset in 0..<max(1, days) {
+            if let d = cal.date(byAdding: .day, value: -offset, to: Date()) {
+                let k = dayKeyFormatter.string(from: d)
+                total &+= UInt64(max(0, dayMap[k] ?? 0))
+            }
+        }
+        return total
     }
 
     public static func resetLifetimeTraffic() {
         ioLock.lock()
         sharedDefaults.set(Int64(0), forKey: keyLifetimeUp)
         sharedDefaults.set(Int64(0), forKey: keyLifetimeDown)
+        sharedDefaults.removeObject(forKey: keyDailyTrafficMap)
         ioLock.unlock()
     }
 

@@ -340,6 +340,35 @@ enum class AppThemeMode(val raw: String, val displayName: String) {
     }
 }
 
+data class LyricLine(val timeSec: Double, val text: String)
+
+data class LyricsResult(
+    val lines: List<LyricLine>,
+    val plainText: String,
+    val isSynced: Boolean,
+    val sourceTrack: String
+) {
+    companion object {
+        private val lrcRx = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)""")
+
+        fun parseLrc(lrc: String, sourceTrack: String): LyricsResult {
+            val out = mutableListOf<LyricLine>()
+            for (raw in lrc.lines()) {
+                val m = lrcRx.find(raw.trim()) ?: continue
+                val mins = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                val secs = m.groupValues[2].toDoubleOrNull() ?: 0.0
+                val fracStr = m.groupValues[3]
+                val frac = if (fracStr.isEmpty()) 0.0 else (fracStr.toDoubleOrNull() ?: 0.0) /
+                    when (fracStr.length) { 3 -> 1000.0; 2 -> 100.0; else -> 10.0 }
+                val text = m.groupValues[4].trim()
+                if (text.isNotEmpty()) out.add(LyricLine(mins * 60.0 + secs + frac, text))
+            }
+            out.sortBy { it.timeSec }
+            return LyricsResult(out, out.joinToString("\n") { it.text }, out.isNotEmpty(), sourceTrack)
+        }
+    }
+}
+
 data class CarrierProfileInfo(
     val carrierName: String,
     val recommendedSni: String,
@@ -461,7 +490,12 @@ data class ProxyConfigModel(
     var serviceAiProfileId: String = "",
     var serviceMediaProfileId: String = "",
     var serviceSocialProfileId: String = "",
-    var enableTrafficInspector: Boolean = false
+    var enableTrafficInspector: Boolean = false,
+    // v7.0: Compact Server List, Smart Latency Switch, Daily Data Limit Guard
+    var compactServerList: Boolean = false,
+    var smartLatencySwitch: Boolean = false,
+    var dailyDataLimitMB: Int = 0,
+    var autoStopOnDataLimit: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("protocolType", protocolType.raw)
@@ -523,6 +557,10 @@ data class ProxyConfigModel(
         put("serviceMediaProfileId", serviceMediaProfileId)
         put("serviceSocialProfileId", serviceSocialProfileId)
         put("enableTrafficInspector", enableTrafficInspector)
+        put("compactServerList", compactServerList)
+        put("smartLatencySwitch", smartLatencySwitch)
+        put("dailyDataLimitMB", dailyDataLimitMB)
+        put("autoStopOnDataLimit", autoStopOnDataLimit)
     }
 
     fun copyConfig(): ProxyConfigModel = fromJson(toJson())
@@ -572,7 +610,10 @@ data class ProxyConfigModel(
             serviceAiProfileId != other.serviceAiProfileId ||
             serviceMediaProfileId != other.serviceMediaProfileId ||
             serviceSocialProfileId != other.serviceSocialProfileId ||
-            enableTrafficInspector != other.enableTrafficInspector
+            enableTrafficInspector != other.enableTrafficInspector ||
+            smartLatencySwitch != other.smartLatencySwitch ||
+            dailyDataLimitMB != other.dailyDataLimitMB ||
+            autoStopOnDataLimit != other.autoStopOnDataLimit
     }
 
     fun toShareLink(name: String? = null): String {
@@ -653,7 +694,11 @@ data class ProxyConfigModel(
                 serviceAiProfileId = o.optString("serviceAiProfileId", ""),
                 serviceMediaProfileId = o.optString("serviceMediaProfileId", ""),
                 serviceSocialProfileId = o.optString("serviceSocialProfileId", ""),
-                enableTrafficInspector = o.optBoolean("enableTrafficInspector", false)
+                enableTrafficInspector = o.optBoolean("enableTrafficInspector", false),
+                compactServerList = o.optBoolean("compactServerList", false),
+                smartLatencySwitch = o.optBoolean("smartLatencySwitch", false),
+                dailyDataLimitMB = maxOf(0, o.optInt("dailyDataLimitMB", 0)),
+                autoStopOnDataLimit = o.optBoolean("autoStopOnDataLimit", false)
             )
         }
     }
@@ -812,7 +857,7 @@ data class SubscriptionGroup(
 }
 
 data class ProxyanBackupPayload(
-    val version: String = "5.7",
+    val version: String = "7.0",
     val exportedAtEpoch: Double = System.currentTimeMillis() / 1000.0,
     val config: ProxyConfigModel,
     val profiles: List<SavedProxyProfile>,
@@ -846,7 +891,7 @@ data class ProxyanBackupPayload(
                 }
             }
             return ProxyanBackupPayload(
-                version = o.optString("version", "5.7"),
+                version = o.optString("version", "7.0"),
                 exportedAtEpoch = o.optDouble("exportedAtEpoch", System.currentTimeMillis() / 1000.0),
                 config = cfg,
                 profiles = profs,
@@ -1649,6 +1694,7 @@ object SharedStore {
     private const val KEY_MUSIC_RECENT = "proxyan_music_recent_v61"
     private const val KEY_MUSIC_PLAYLISTS = "proxyan_music_playlists_v61"
     private const val KEY_APP_THEME_MODE = "proxyan_theme_mode_v61"
+    private const val KEY_DAILY_TRAFFIC_MAP = "proxyan_daily_traffic_v70"
     private const val LOG_FILE = "proxyan.log"
     private const val ACCESS_LOG_FILE = "xray_access.log"
 
@@ -1770,18 +1816,56 @@ object SharedStore {
         get() = synchronized(ioLock) { maxOf(0L, prefs.getLong(KEY_LIFETIME_DOWN, 0L)) }
         set(v) { synchronized(ioLock) { prefs.edit().putLong(KEY_LIFETIME_DOWN, maxOf(0L, v)).apply() } }
 
+    private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
     fun addLifetimeTraffic(deltaUp: Long, deltaDown: Long) {
         if (deltaUp <= 0 && deltaDown <= 0) return
         synchronized(ioLock) {
             val up = maxOf(0L, prefs.getLong(KEY_LIFETIME_UP, 0L)) + maxOf(0L, deltaUp)
             val down = maxOf(0L, prefs.getLong(KEY_LIFETIME_DOWN, 0L)) + maxOf(0L, deltaDown)
-            prefs.edit().putLong(KEY_LIFETIME_UP, up).putLong(KEY_LIFETIME_DOWN, down).apply()
+            val dayKey = dayFmt.format(Date())
+            val obj = try { JSONObject(prefs.getString(KEY_DAILY_TRAFFIC_MAP, "{}") ?: "{}") } catch (_: Throwable) { JSONObject() }
+            val prevDay = maxOf(0L, obj.optLong(dayKey, 0L))
+            obj.put(dayKey, prevDay + maxOf(0L, deltaUp) + maxOf(0L, deltaDown))
+            if (obj.length() > 35) {
+                val keys = mutableListOf<String>()
+                val it = obj.keys()
+                while (it.hasNext()) keys.add(it.next())
+                keys.sort()
+                for (oldK in keys.take(keys.size - 30)) obj.remove(oldK)
+            }
+            prefs.edit()
+                .putLong(KEY_LIFETIME_UP, up)
+                .putLong(KEY_LIFETIME_DOWN, down)
+                .putString(KEY_DAILY_TRAFFIC_MAP, obj.toString())
+                .apply()
         }
+    }
+
+    fun todayTrafficBytes(): Long = synchronized(ioLock) {
+        val obj = try { JSONObject(prefs.getString(KEY_DAILY_TRAFFIC_MAP, "{}") ?: "{}") } catch (_: Throwable) { JSONObject() }
+        maxOf(0L, obj.optLong(dayFmt.format(Date()), 0L))
+    }
+
+    fun lastDaysTrafficBytes(days: Int): Long = synchronized(ioLock) {
+        val obj = try { JSONObject(prefs.getString(KEY_DAILY_TRAFFIC_MAP, "{}") ?: "{}") } catch (_: Throwable) { JSONObject() }
+        val cal = java.util.Calendar.getInstance()
+        var total = 0L
+        for (offset in 0 until maxOf(1, days)) {
+            val c = cal.clone() as java.util.Calendar
+            c.add(java.util.Calendar.DAY_OF_YEAR, -offset)
+            total += maxOf(0L, obj.optLong(dayFmt.format(c.time), 0L))
+        }
+        total
     }
 
     fun resetLifetimeTraffic() {
         synchronized(ioLock) {
-            prefs.edit().putLong(KEY_LIFETIME_UP, 0L).putLong(KEY_LIFETIME_DOWN, 0L).apply()
+            prefs.edit()
+                .putLong(KEY_LIFETIME_UP, 0L)
+                .putLong(KEY_LIFETIME_DOWN, 0L)
+                .remove(KEY_DAILY_TRAFFIC_MAP)
+                .apply()
         }
     }
 
@@ -2073,9 +2157,9 @@ object SharedStore {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(context.packageName, 0)
             }
-            info.versionName ?: "5.7"
+            info.versionName ?: "7.0"
         } catch (_: Throwable) {
-            "5.7"
+            "7.0"
         }
     }
 }

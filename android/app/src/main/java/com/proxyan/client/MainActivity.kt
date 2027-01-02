@@ -86,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "6.1"
+    var currentVersion = "7.0"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""
@@ -106,6 +106,10 @@ class MainActivity : AppCompatActivity() {
 
     var isCheckingDnsUdp = false
     var dnsUdpResult: DnsUdpCheckSummary? = null
+
+    // v7.0 IP Cleanliness & Deep Unlock state
+    var isCheckingIpQuality = false
+    var ipQualityReport: IpQualityReport? = null
 
     // v5.6 state
     var isRunningDiagnostics = false
@@ -852,6 +856,10 @@ class MainActivity : AppCompatActivity() {
         next.serviceMediaProfileId = from.serviceMediaProfileId
         next.serviceSocialProfileId = from.serviceSocialProfileId
         next.enableTrafficInspector = from.enableTrafficInspector
+        next.compactServerList = from.compactServerList
+        next.smartLatencySwitch = from.smartLatencySwitch
+        next.dailyDataLimitMB = from.dailyDataLimitMB
+        next.autoStopOnDataLimit = from.autoStopOnDataLimit
         return next
     }
 
@@ -1390,6 +1398,19 @@ class MainActivity : AppCompatActivity() {
         ) { summary ->
             dnsUdpResult = summary
             isCheckingDnsUdp = false
+            refreshLiveLabels()
+        }
+    }
+
+    fun runIpQualityCheck() {
+        if (isCheckingIpQuality) return
+        isCheckingIpQuality = true
+        ipQualityReport = null
+        refreshLiveLabels()
+        NetworkChecker.checkIpQualityAndUnlock { report ->
+            isCheckingIpQuality = false
+            ipQualityReport = report
+            VpnManager.infoBanner = "🌐 Điểm sạch IP: ${report.score}/100 • ${report.ipTypeLabel}"
             refreshLiveLabels()
         }
     }

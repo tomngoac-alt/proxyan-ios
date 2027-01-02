@@ -20,11 +20,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var flushTimer: DispatchSourceTimer?
     private var scheduleTimer: DispatchSourceTimer?
 
-    // Auto-Failover Watchdog (v5.4)
+    // Auto-Failover Watchdog (v5.4) & v7.0 Smart Latency / Data Limit Guard
     private var failoverTimer: DispatchSourceTimer?
     private let failoverQueue = DispatchQueue(label: "com.proxyan.client.tunnel.failover", qos: .utility)
     private var failoverStrikes: Int = 0
     private var isCheckingFailover: Bool = false
+    private var latencyCheckCounter: Int = 0
+    private var dataLimitWarnedToday: Bool = false
     private let bannerLock = NSLock()
     private var pendingFailoverBanner: String? = nil
 
@@ -63,6 +65,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.isStopping = false
         self.flushedUp = 0
         self.flushedDown = 0
+        self.latencyCheckCounter = 0
+        self.dataLimitWarnedToday = false
         self.connectedAtEpoch = Date().timeIntervalSince1970
 
         let host = cfg.host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -631,6 +635,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             SharedStore.addLifetimeTraffic(deltaUp: dUp, deltaDown: dDown)
             flushedUp = curUp
             flushedDown = curDown
+            if activeConfig.dailyDataLimitMB > 0 {
+                let limitBytes = UInt64(activeConfig.dailyDataLimitMB) * 1024 * 1024
+                let todayBytes = SharedStore.todayTrafficBytes()
+                if todayBytes >= limitBytes {
+                    if !dataLimitWarnedToday {
+                        dataLimitWarnedToday = true
+                        let warnMsg = "⚠ Đã đạt hạn mức Data ngày (\(activeConfig.dailyDataLimitMB) MB)"
+                        bannerLock.lock()
+                        pendingFailoverBanner = warnMsg
+                        bannerLock.unlock()
+                        SharedStore.appendLog(warnMsg)
+                    }
+                    if activeConfig.autoStopOnDataLimit && !isStopping {
+                        SharedStore.appendLog("🛑 Tự ngắt VPN do vượt hạn mức Data ngày (\(activeConfig.dailyDataLimitMB) MB)")
+                        isStopping = true
+                        cancelTunnelWithError(nil)
+                    }
+                }
+            }
         }
     }
 
@@ -646,8 +669,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func startFailoverWatchdog() {
         stopFailoverWatchdog()
-        guard (activeConfig.autoFailover || activeConfig.autoDpiBypass), activeConfig.protocolType != .http else { return }
+        guard (activeConfig.autoFailover || activeConfig.autoDpiBypass || activeConfig.smartLatencySwitch), activeConfig.protocolType != .http else { return }
         failoverStrikes = 0
+        latencyCheckCounter = 0
         isCheckingFailover = false
         let timer = DispatchSource.makeTimerSource(queue: failoverQueue)
         timer.schedule(deadline: .now() + 25, repeating: 25)
@@ -673,14 +697,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return a.host == b.host && a.port == b.port
     }
 
-    private func probeCurrentTunnelHealth() -> Bool {
+    private func probeCurrentTunnelLatencyMs() -> Int? {
         if xrayStarted {
             return NetworkDiagnostics.probeHttp204ViaProxy(
                 proxyHost: "127.0.0.1",
                 proxyPort: localXraySocksPort,
                 isHttpProxy: false,
                 timeoutMs: 3500
-            ) != nil
+            )
         }
         return NetworkDiagnostics.probeHttp204ViaProxy(
             proxyHost: activeConfig.host,
@@ -689,11 +713,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             username: activeConfig.username,
             password: activeConfig.password,
             timeoutMs: 3500
-        ) != nil
+        )
+    }
+
+    private func probeCurrentTunnelHealth() -> Bool {
+        return probeCurrentTunnelLatencyMs() != nil
     }
 
     private func runFailoverCheck() {
-        guard !isStopping, (activeConfig.autoFailover || activeConfig.autoDpiBypass), !isCheckingFailover else { return }
+        guard !isStopping, (activeConfig.autoFailover || activeConfig.autoDpiBypass || activeConfig.smartLatencySwitch), !isCheckingFailover else { return }
         guard self.defaultPath?.status == .satisfied else {
             // Physical Wi-Fi/4G is offline — do not count strikes
             failoverStrikes = 0
@@ -702,8 +730,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         isCheckingFailover = true
         defer { isCheckingFailover = false }
 
-        if probeCurrentTunnelHealth() {
+        if let ms = probeCurrentTunnelLatencyMs() {
             failoverStrikes = 0
+            if activeConfig.smartLatencySwitch {
+                latencyCheckCounter += 1
+                if latencyCheckCounter >= 10 && ms > 400 {
+                    latencyCheckCounter = 0
+                    let targetMax = min(220, max(80, ms * 60 / 100))
+                    performBackgroundFailover(
+                        maxCandidateMs: targetMax,
+                        reasonPrefix: "⚡ Smart Latency (cũ \(ms)ms)"
+                    )
+                }
+            }
             return
         }
 
@@ -808,7 +847,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         SharedStore.appendLog(msg)
     }
 
-    private func performBackgroundFailover() {
+    private func performBackgroundFailover(maxCandidateMs: Int? = nil, reasonPrefix: String = "🛡 Auto-Failover") {
         let allProfiles = SharedStore.loadProfiles()
         // Prefer Xray candidates when Xray is active so Tun2SocksKit stays seamlessly attached to 127.0.0.1:10808
         let compatible = allProfiles.filter { item in
@@ -859,7 +898,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         guard let (winner, winnerMs) = bestCandidate, !isStopping else {
-            SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa tìm thấy node dự phòng sống.")
+            if maxCandidateMs == nil {
+                SharedStore.appendLog("Auto-Failover: Máy chủ hiện tại mất phản hồi nhưng chưa tìm thấy node dự phòng sống.")
+            }
+            return
+        }
+        if let limitMs = maxCandidateMs, winnerMs >= limitMs {
             return
         }
 
@@ -1000,7 +1044,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         SharedStore.syncWidgetState(isConnected: true, config: nextCfg)
         Self.reloadWidgets()
 
-        let msg = "🛡 Auto-Failover: Đã tự chuyển sang \(winner.name) (\(winnerMs) ms)"
+        let msg = "\(reasonPrefix): Đã tự chuyển sang \(winner.name) (\(winnerMs) ms)"
         bannerLock.lock()
         pendingFailoverBanner = msg
         bannerLock.unlock()

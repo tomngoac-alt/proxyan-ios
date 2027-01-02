@@ -19,6 +19,12 @@ final class TelemetryModel: ObservableObject {
     @Published var tunnelRamMB: Double = 0
     @Published var statsSupported: Bool = true
     @Published var activePingMs: Int?
+    // v7.0 Live Speed Graph & daily traffic counters
+    @Published var speedHistoryDown: [Double] = []
+    @Published var speedHistoryUp: [Double] = []
+    @Published var todayBytes: UInt64 = SharedStore.todayTrafficBytes()
+    @Published var last7dBytes: UInt64 = SharedStore.lastDaysTrafficBytes(7)
+    @Published var last30dBytes: UInt64 = SharedStore.lastDaysTrafficBytes(30)
 }
 
 final class VPNManager: ObservableObject {
@@ -68,6 +74,9 @@ final class VPNManager: ObservableObject {
     @Published var isGeneratingWarp: Bool = false
     @Published var isOptimizingSub: Bool = false
     @Published var trafficRecords: [TrafficRecord] = []
+    // v7.0 IP Cleanliness & Deep Unlock state
+    @Published var isCheckingIpQuality: Bool = false
+    @Published var ipQualityReport: IpQualityReport? = nil
 
     @Published var errorMessage: String?
     @Published var infoBanner: String?
@@ -136,6 +145,8 @@ final class VPNManager: ObservableObject {
                 self.telemetry.connectedSeconds = 0
                 self.telemetry.speedUp = 0
                 self.telemetry.speedDown = 0
+                self.telemetry.speedHistoryUp.removeAll()
+                self.telemetry.speedHistoryDown.removeAll()
                 self.telemetry.sessionUp = 0
                 self.telemetry.sessionDown = 0
                 self.telemetry.tunnelRamMB = 0
@@ -339,6 +350,8 @@ final class VPNManager: ObservableObject {
                             self.telemetry.sessionDown = 0
                             self.telemetry.speedUp = 0
                             self.telemetry.speedDown = 0
+                            self.telemetry.speedHistoryUp.removeAll()
+                            self.telemetry.speedHistoryDown.removeAll()
                             self.telemetry.connectedSeconds = 0
                             self.localConnectStart = Date()
                             self.prevSampleDate = Date()
@@ -974,6 +987,17 @@ final class VPNManager: ObservableObject {
         }
     }
 
+    func runIpQualityCheck() {
+        guard !isCheckingIpQuality else { return }
+        isCheckingIpQuality = true
+        ipQualityReport = nil
+        NetworkChecker.checkIpQualityAndUnlock { [weak self] report in
+            guard let self = self else { return }
+            self.isCheckingIpQuality = false
+            self.ipQualityReport = report
+        }
+    }
+
     func resetLifetime() {
         SharedStore.resetLifetimeTraffic()
         SharedStore.appendLog("Đã đặt lại tổng dung lượng về 0")
@@ -993,6 +1017,9 @@ final class VPNManager: ObservableObject {
     func refreshLifetime() {
         telemetry.lifetimeUp = SharedStore.lifetimeUp
         telemetry.lifetimeDown = SharedStore.lifetimeDown
+        telemetry.todayBytes = SharedStore.todayTrafficBytes()
+        telemetry.last7dBytes = SharedStore.lastDaysTrafficBytes(7)
+        telemetry.last30dBytes = SharedStore.lastDaysTrafficBytes(30)
     }
 
     func setForeground(_ active: Bool) {
@@ -1066,6 +1093,14 @@ final class VPNManager: ObservableObject {
 
                 self.telemetry.speedUp = UInt64(Double(dUp) / elapsed)
                 self.telemetry.speedDown = UInt64(Double(dDown) / elapsed)
+                self.telemetry.speedHistoryUp.append(Double(self.telemetry.speedUp))
+                self.telemetry.speedHistoryDown.append(Double(self.telemetry.speedDown))
+                if self.telemetry.speedHistoryUp.count > 30 {
+                    self.telemetry.speedHistoryUp.removeFirst(self.telemetry.speedHistoryUp.count - 30)
+                }
+                if self.telemetry.speedHistoryDown.count > 30 {
+                    self.telemetry.speedHistoryDown.removeFirst(self.telemetry.speedHistoryDown.count - 30)
+                }
                 self.telemetry.sessionUp = payload.bytesUp
                 self.telemetry.sessionDown = payload.bytesDown
                 self.telemetry.statsSupported = payload.statsSupported

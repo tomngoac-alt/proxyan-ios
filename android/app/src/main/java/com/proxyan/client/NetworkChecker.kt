@@ -47,6 +47,19 @@ data class FullDiagnosticsSummary(
     val latencyMs: Int?
 )
 
+data class IpQualityReport(
+    val ip: String,
+    val country: String,
+    val isp: String,
+    val ipTypeLabel: String,
+    val isCleanResidential: Boolean,
+    val score: Int,
+    val netflixStatus: String,
+    val aiSummary: String,
+    val tiktokStatus: String,
+    val services: List<ServiceCheckItem>
+)
+
 sealed class ServiceStatus {
     data class Ok(val ms: Int) : ServiceStatus()
     object Restricted : ServiceStatus()
@@ -140,7 +153,7 @@ object NetworkChecker {
                     val b64 = Base64.encodeToString("${cfg.username}:${cfg.password}".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
                     "Proxy-Authorization: Basic $b64\r\n"
                 } else ""
-                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.7\r\n${authHeader}Connection: close\r\n\r\n"
+                val req = "GET http://$targetHost/generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/7.0\r\n${authHeader}Connection: close\r\n\r\n"
                 out.write(req.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -197,7 +210,7 @@ object NetworkChecker {
                     else -> return null
                 }
 
-                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/5.7\r\nConnection: close\r\n\r\n"
+                val httpReq = "GET /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Proxyan-Android/7.0\r\nConnection: close\r\n\r\n"
                 out.write(httpReq.toByteArray(Charsets.UTF_8))
                 out.flush()
                 val code = readHttpStatusCode() ?: return null
@@ -229,7 +242,7 @@ object NetworkChecker {
                         requestMethod = "GET"
                         connectTimeout = timeoutMs
                         readTimeout = timeoutMs
-                        setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                        setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                         setRequestProperty("Accept", "application/json,text/plain,*/*")
                     }
                     if (conn.responseCode in 200..299) {
@@ -418,7 +431,7 @@ object NetworkChecker {
                             requestMethod = "GET"
                             connectTimeout = 4500
                             readTimeout = 4500
-                            setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                            setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                         }
                         if (conn.responseCode in 200..299) {
                             val body = conn.inputStream.bufferedReader().use { it.readText() }
@@ -521,7 +534,7 @@ object NetworkChecker {
                     requestMethod = "GET"
                     connectTimeout = 2800
                     readTimeout = 2800
-                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                    setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                     setRequestProperty("Cache-Control", "no-cache")
                 }
                 if (conn.responseCode in 200..299) {
@@ -667,7 +680,7 @@ object NetworkChecker {
                     requestMethod = "GET"
                     connectTimeout = 12_000
                     readTimeout = 12_000
-                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                    setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                 }
                 if (conn.responseCode !in 200..299) {
                     runOnMain { callback(Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))) }
@@ -811,7 +824,7 @@ object NetworkChecker {
             try { ProxyVpnService.protectSocket(s) } catch (_: Throwable) {}
             s.soTimeout = 1300
             s.connect(InetSocketAddress(ip, 80), 1200)
-            val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan-Android/5.7\r\nConnection: close\r\n\r\n"
+            val req = "GET /cdn-cgi/trace HTTP/1.1\r\nHost: speed.cloudflare.com\r\nUser-Agent: Proxyan-Android/7.0\r\nConnection: close\r\n\r\n"
             s.getOutputStream().write(req.toByteArray(Charsets.UTF_8))
             s.getOutputStream().flush()
             val buf = ByteArray(512)
@@ -958,13 +971,13 @@ object NetworkChecker {
             }
 
             try {
-                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/5.7")
+                val first = fetchOnce("v2rayN/6.0 Proxyan-Android/7.0")
                 var text = first.first
                 var quota = first.second
                 val finalName = first.third
                 var results = if (text != null) parseSubscriptionText(text, subscriptionId, finalName) else emptyList()
                 if (results.isEmpty()) {
-                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/5.7")
+                    val second = fetchOnce("clash.meta/1.18 Proxyan-Android/7.0")
                     val secondText = second.first
                     if (secondText != null) {
                         text = secondText
@@ -1139,7 +1152,7 @@ object NetworkChecker {
                     requestMethod = "GET"
                     connectTimeout = 10_000
                     readTimeout = 10_000
-                    setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                    setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                 }
                 val code = conn.responseCode
                 val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
@@ -1179,6 +1192,228 @@ object NetworkChecker {
                 runOnMain { callback(Result.failure(t)) }
             } finally {
                 try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    // MARK: - v7.0 Synced Lyrics (LRCLIB), YouTube Playlist Import & IP Cleanliness / Deep Unlock
+
+    private fun cleanSongQuery(title: String, artist: String): String {
+        var s = title
+            .replace(Regex("""\([^\)]*(official|video|mv|lyric|audio|hd|4k|live|ver|remix|prod)[^\)]*\)""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\[[^\]]*(official|video|mv|lyric|audio|hd|4k|live|ver|remix)[^\]]*\]""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\|.*$"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val aLow = artist.lowercase(Locale.US)
+        if (artist.isNotBlank() && !s.lowercase(Locale.US).contains(aLow) && !aLow.contains("topic") && !aLow.contains("official")) {
+            s = "$s $artist"
+        }
+        return s.trim()
+    }
+
+    fun fetchLyrics(title: String, artist: String, callback: (Result<LyricsResult>) -> Unit) {
+        val q = cleanSongQuery(title, artist)
+        if (q.isEmpty()) {
+            runOnMain { callback(Result.failure(IllegalArgumentException("Tên bài hát không hợp lệ."))) }
+            return
+        }
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val enc = java.net.URLEncoder.encode(q, "UTF-8")
+                conn = (URL("https://lrclib.net/api/search?q=$enc").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("User-Agent", "Proxyan-Android/7.0")
+                }
+                if (conn.responseCode !in 200..299) {
+                    runOnMain { callback(Result.failure(IllegalStateException("Không tìm thấy lời bài hát (HTTP ${conn.responseCode})."))) }
+                    return@execute
+                }
+                val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                if (arr.length() == 0) {
+                    runOnMain { callback(Result.failure(IllegalStateException("Không tìm thấy lời bài hát cho \"$q\"."))) }
+                    return@execute
+                }
+                var best = arr.optJSONObject(0)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optString("syncedLyrics", "").isNotBlank()) { best = o; break }
+                }
+                val synced = best?.optString("syncedLyrics", "") ?: ""
+                val plain = best?.optString("plainLyrics", "") ?: ""
+                val name = best?.optString("trackName", title)?.ifEmpty { title } ?: title
+                val res = when {
+                    synced.isNotBlank() -> LyricsResult.parseLrc(synced, name)
+                    plain.isNotBlank() -> LyricsResult(emptyList(), plain, false, name)
+                    else -> {
+                        runOnMain { callback(Result.failure(IllegalStateException("Bài này là nhạc không lời hoặc chưa có lời."))) }
+                        return@execute
+                    }
+                }
+                runOnMain { callback(Result.success(res)) }
+            } catch (t: Throwable) {
+                runOnMain { callback(Result.failure(t)) }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun extractYoutubePlaylistId(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        try {
+            val listParam = android.net.Uri.parse(trimmed).getQueryParameter("list")
+            if (!listParam.isNullOrBlank()) return listParam
+        } catch (_: Throwable) {}
+        return if (!trimmed.contains("/") && !trimmed.contains(" ") && trimmed.length >= 12) trimmed else null
+    }
+
+    fun fetchYoutubePlaylist(apiKey: String, playlistUrlOrId: String, callback: (Result<List<MusicTrack>>) -> Unit) {
+        val key = apiKey.trim()
+        if (key.isEmpty()) {
+            runOnMain { callback(Result.failure(IllegalArgumentException("Hãy nhập YouTube Data API v3 Key trước."))) }
+            return
+        }
+        val pid = extractYoutubePlaylistId(playlistUrlOrId)
+        if (pid == null) {
+            runOnMain { callback(Result.failure(IllegalArgumentException("Link hoặc ID Playlist YouTube không hợp lệ (cần chứa ?list=...)."))) }
+            return
+        }
+        ioPool.execute {
+            var conn: HttpURLConnection? = null
+            try {
+                val urlStr = "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=30&playlistId=${java.net.URLEncoder.encode(pid, "UTF-8")}&key=${java.net.URLEncoder.encode(key, "UTF-8")}"
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "Proxyan-Android/7.0")
+                }
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                val json = JSONObject(body)
+                if (json.has("error")) {
+                    val msg = json.optJSONObject("error")?.optString("message", "HTTP $code") ?: "HTTP $code"
+                    runOnMain { callback(Result.failure(IllegalStateException("YouTube API: $msg"))) }
+                    return@execute
+                }
+                val arr = json.optJSONArray("items")
+                val tracks = mutableListOf<MusicTrack>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val snip = arr.optJSONObject(i)?.optJSONObject("snippet") ?: continue
+                        val vid = snip.optJSONObject("resourceId")?.optString("videoId", "") ?: ""
+                        val rawTitle = snip.optString("title", "")
+                        if (vid.isEmpty() || rawTitle == "Deleted video" || rawTitle == "Private video") continue
+                        val title = rawTitle.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+                        val ch = snip.optString("videoOwnerChannelTitle", "").ifEmpty { snip.optString("channelTitle", "YouTube Music") }
+                        val thumb = snip.optJSONObject("thumbnails")?.optJSONObject("medium")?.optString("url", "") ?: ""
+                        tracks.add(MusicTrack(id = vid, videoId = vid, title = title, channel = ch, thumbnailUrl = thumb))
+                    }
+                }
+                runOnMain { callback(Result.success(tracks)) }
+            } catch (t: Throwable) {
+                runOnMain { callback(Result.failure(t)) }
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    fun checkIpQualityAndUnlock(callback: (IpQualityReport) -> Unit) {
+        ioPool.execute {
+            val targets = listOf(
+                Triple("chatgpt", "ChatGPT", "https://chatgpt.com/robots.txt"),
+                Triple("claude", "Claude AI", "https://claude.ai/robots.txt"),
+                Triple("gemini", "Gemini AI", "https://gemini.google.com/robots.txt"),
+                Triple("youtube", "YouTube", "https://www.youtube.com/generate_204"),
+                Triple("tiktok", "TikTok", "https://www.tiktok.com/robots.txt"),
+                Triple("telegram", "Telegram", "https://core.telegram.org/favicon.ico")
+            )
+            val latch = CountDownLatch(targets.size + 2)
+            var ip = "--"
+            var country = "--"
+            var isp = "--"
+            var isCleanRes = true
+            var ipTypeLabel = "🏠 Residential / ISP Sạch"
+            var baseScore = 88
+            var netflixStatus = "✕ Netflix bị chặn"
+            val results = arrayOfNulls<ServiceCheckItem>(targets.size)
+            val dcKeywords = listOf("amazon", "aws", "google cloud", "digitalocean", "vultr", "linode", "akamai", "ovh", "hetzner", "oracle", "azure", "microsoft", "alibaba", "tencent", "contabo", "choopa", "cloudflare", "datacamp", "m247", "leaseweb", "hosting", "datacenter", "vps", "server", "cloud")
+
+            Thread {
+                try {
+                    val l = CountDownLatch(1)
+                    fetchPublicIp { res ->
+                        res.onSuccess { info ->
+                            ip = info.ip; country = info.country; isp = info.isp
+                            val low = info.isp.lowercase(Locale.US)
+                            if (dcKeywords.any { low.contains(it) }) {
+                                isCleanRes = false; ipTypeLabel = "🖥 Datacenter / VPS IP"; baseScore = 62
+                            } else if (low.isNotEmpty()) {
+                                isCleanRes = true; ipTypeLabel = "🏠 Residential / ISP Sạch"; baseScore = 92
+                            }
+                        }
+                        l.countDown()
+                    }
+                    try { l.await(6, TimeUnit.SECONDS) } catch (_: Throwable) {}
+                } finally { latch.countDown() }
+            }.start()
+
+            for ((idx, t) in targets.withIndex()) {
+                Thread {
+                    var conn: HttpURLConnection? = null
+                    val start = System.nanoTime()
+                    val st: ServiceStatus = try {
+                        conn = (URL(t.third).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"; connectTimeout = 4500; readTimeout = 4500; instanceFollowRedirects = false
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                        }
+                        val c = conn.responseCode
+                        val ms = maxOf(1, ((System.nanoTime() - start) / 1_000_000L).toInt())
+                        when { c == 403 || c == 451 -> ServiceStatus.Restricted; c in 200..499 -> ServiceStatus.Ok(ms); else -> ServiceStatus.Unreachable }
+                    } catch (_: Throwable) { ServiceStatus.Unreachable } finally { try { conn?.disconnect() } catch (_: Throwable) {} }
+                    results[idx] = ServiceCheckItem(t.first, t.second, st)
+                    latch.countDown()
+                }.start()
+            }
+
+            Thread {
+                fun probeCode(u: String): Int {
+                    var conn: HttpURLConnection? = null
+                    return try {
+                        conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"; connectTimeout = 4500; readTimeout = 4500; instanceFollowRedirects = false
+                            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                        }
+                        conn.responseCode
+                    } catch (_: Throwable) { 0 } finally { try { conn?.disconnect() } catch (_: Throwable) {} }
+                }
+                try {
+                    val full = probeCode("https://www.netflix.com/title/80018499")
+                    netflixStatus = if (full == 200 || full == 301 || full == 302) {
+                        "✓ Netflix Full (Mở khoá vùng)"
+                    } else {
+                        val orig = probeCode("https://www.netflix.com/title/81280792")
+                        if (orig == 200 || orig == 301 || orig == 302) "⚠ Netflix Chỉ Originals" else "✕ Netflix bị chặn"
+                    }
+                } finally { latch.countDown() }
+            }.start()
+
+            try { latch.await(8, TimeUnit.SECONDS) } catch (_: Throwable) {}
+            val ordered = targets.mapIndexed { i, t -> results[i] ?: ServiceCheckItem(t.first, t.second, ServiceStatus.Unreachable) }
+            val okAi = ordered.take(3).filter { it.status is ServiceStatus.Ok }.map { it.name }
+            val aiSummary = if (okAi.isEmpty()) "✕ AI bị hạn chế" else "✓ Mở: ${okAi.joinToString(", ")}"
+            val tt = ordered.firstOrNull { it.id == "tiktok" }?.status
+            val ttStatus = if (tt is ServiceStatus.Ok) "✓ TikTok Thông (${tt.ms} ms • $country)" else "⚠ TikTok hạn chế / không thông"
+            val bonus = (if (netflixStatus.startsWith("✓")) 6 else 0) + (if (okAi.size >= 2) 4 else -10)
+            val score = (baseScore + bonus).coerceIn(10, 100)
+            runOnMain {
+                callback(IpQualityReport(ip, country, isp, ipTypeLabel, isCleanRes, score, netflixStatus, aiSummary, ttStatus, ordered))
             }
         }
     }
@@ -1223,7 +1458,7 @@ class DownloadSpeedTester {
                 requestMethod = "GET"
                 connectTimeout = 6000
                 readTimeout = 6000
-                setRequestProperty("User-Agent", "Proxyan-Android/5.7")
+                setRequestProperty("User-Agent", "Proxyan-Android/7.0")
                 setRequestProperty("Cache-Control", "no-cache")
             }
             activeConn = conn

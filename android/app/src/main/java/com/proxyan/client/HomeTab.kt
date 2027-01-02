@@ -1,6 +1,10 @@
 package com.proxyan.client
 
 import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.text.InputType
 import android.util.TypedValue
@@ -67,6 +71,28 @@ fun MainActivity.buildHomeTab(): View {
     val statsTv = UiX.centerText(ctx, "", 11f, AppColors.TEXT_SUB, mono = true)
     hero.addView(statsTv)
 
+    // v7.0 Live Speed Graph (Canvas real-time ↑/↓ sparkline)
+    val speedGraphWrap = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 9)
+        setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 6), Ui.dp(ctx, 8), Ui.dp(ctx, 6))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 6)
+        }
+    }
+    val graphHdr = Ui.hRow(ctx)
+    Ui.addRowItem(graphHdr, Ui.text(ctx, "📈 BIỂU ĐỒ TỐC ĐỘ THỜI GIAN THỰC", 9f, AppColors.TEXT_SUB, bold = true), 1f)
+    val graphPeakTv = Ui.text(ctx, "Đỉnh: 0 B/s", 9f, AppColors.TEXT_SUB, mono = true)
+    graphHdr.addView(graphPeakTv)
+    speedGraphWrap.addView(graphHdr)
+    val speedGraphView = LiveSpeedGraphView(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ctx, 44)).apply {
+            topMargin = Ui.dp(ctx, 3)
+        }
+    }
+    speedGraphWrap.addView(speedGraphView)
+    hero.addView(speedGraphWrap)
+
     fun updateHeroStats() {
         val st = VpnManager.status
         if (st == VpnStatus.CONNECTED && VpnManager.connectedAtMs > 0) {
@@ -75,9 +101,16 @@ fun MainActivity.buildHomeTab(): View {
             speedTv.visibility = View.VISIBLE
             speedTv.text = "↑ ${SharedStore.formatBytes(VpnManager.speedUp)}/s   ↓ ${SharedStore.formatBytes(VpnManager.speedDown)}/s"
             statsTv.text = "Phiên: ↑ ${SharedStore.formatBytes(VpnManager.sessionUp)}  ↓ ${SharedStore.formatBytes(VpnManager.sessionDown)}  •  Tổng: ${SharedStore.formatBytes(SharedStore.lifetimeUp + SharedStore.lifetimeDown)}"
+            speedGraphWrap.visibility = View.VISIBLE
+            val maxD = VpnManager.speedHistoryDown.maxOrNull() ?: 0L
+            val maxU = VpnManager.speedHistoryUp.maxOrNull() ?: 0L
+            val peak = maxOf(1024L, maxOf(maxD, maxU))
+            graphPeakTv.text = "Đỉnh: ${SharedStore.formatBytes(peak)}/s"
+            speedGraphView.updateSamples(VpnManager.speedHistoryDown, VpnManager.speedHistoryUp)
         } else {
             timerTv.text = if (st == VpnStatus.CONNECTING) "Đang nối..." else "--:--:--"
             speedTv.visibility = View.GONE
+            speedGraphWrap.visibility = View.GONE
             statsTv.text = "Tổng dung lượng: ${SharedStore.formatBytes(SharedStore.lifetimeUp + SharedStore.lifetimeDown)}"
         }
     }
@@ -370,6 +403,7 @@ fun MainActivity.buildHomeTab(): View {
             })
             return
         }
+        val compact = config.compactServerList
         for (item in sorted) {
             val active = isProfileSelected(item)
             val borderColor = when {
@@ -377,13 +411,14 @@ fun MainActivity.buildHomeTab(): View {
                 item.isPinned -> AppColors.AMBER
                 else -> AppColors.BORDER_DARK
             }
+            val vPad = Ui.dp(ctx, if (compact) 5 else 8)
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 11, borderColor, if (active) 2 else 1)
-                setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 8), Ui.dp(ctx, 5), Ui.dp(ctx, 8))
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, if (compact) 8 else 11, borderColor, if (active) 2 else 1)
+                setPadding(Ui.dp(ctx, 8), vPad, Ui.dp(ctx, 5), vPad)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = Ui.dp(ctx, 6)
+                    bottomMargin = Ui.dp(ctx, if (compact) 4 else 6)
                 }
             }
 
@@ -392,19 +427,24 @@ fun MainActivity.buildHomeTab(): View {
                 gravity = Gravity.CENTER_VERTICAL
                 isClickable = true
                 setOnClickListener { selectProfile(item) }
+                setOnLongClickListener { showProfileActionsDialog(item); true }
             }
             left.addView(UiX.badge(ctx, item.config.protocolType))
             val infoCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             infoCol.setPadding(Ui.dp(ctx, 7), 0, Ui.dp(ctx, 4), 0)
-            infoCol.addView(Ui.text(ctx, item.displayFlagAndName, 13f, AppColors.TEXT_MAIN, bold = true))
-            val subLine = buildString {
-                if (!item.groupName.isNullOrEmpty()) append(item.groupName).append(" • ")
-                append(item.config.host).append(":").append(item.config.port)
-                if (item.config.nodeSpoofSni.trim().isNotEmpty()) {
-                    append(" • SNI:").append(item.config.nodeSpoofSni.trim())
+            infoCol.addView(Ui.text(ctx, item.displayFlagAndName, if (compact) 12f else 13f, AppColors.TEXT_MAIN, bold = true).apply {
+                maxLines = 1
+            })
+            if (!compact) {
+                val subLine = buildString {
+                    if (!item.groupName.isNullOrEmpty()) append(item.groupName).append(" • ")
+                    append(item.config.host).append(":").append(item.config.port)
+                    if (item.config.nodeSpoofSni.trim().isNotEmpty()) {
+                        append(" • SNI:").append(item.config.nodeSpoofSni.trim())
+                    }
                 }
+                infoCol.addView(Ui.text(ctx, subLine, 10f, AppColors.TEXT_SUB, mono = true))
             }
-            infoCol.addView(Ui.text(ctx, subLine, 10f, AppColors.TEXT_SUB, mono = true))
             left.addView(infoCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -476,6 +516,11 @@ fun MainActivity.buildHomeTab(): View {
     })
     chipsRow1.add(Ui.chip(ctx, "⚡ Chọn nhanh nhất", false, AppColors.EMERALD) {
         autoSelectFastest()
+    })
+    chipsRow1.add(Ui.chip(ctx, if (config.compactServerList) "☰ Gọn" else "▤ Đủ", config.compactServerList, AppColors.EMERALD) {
+        config.compactServerList = !config.compactServerList
+        SharedStore.saveConfig(config)
+        rebuildCurrentTab()
     })
     root.addView(Ui.horizontalChips(ctx, chipsRow1).apply {
         (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
@@ -1091,4 +1136,79 @@ fun MainActivity.showAddProfileDialog(existing: SavedProxyProfile? = null) {
         .create()
     holder[0] = dlg
     dlg.show()
+}
+
+private class LiveSpeedGraphView(context: Context) : View(context) {
+    private var downSamples: List<Long> = emptyList()
+    private var upSamples: List<Long> = emptyList()
+
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AppColors.BORDER_DARK
+        strokeWidth = 1.5f
+        style = Paint.Style.STROKE
+    }
+    private val downStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AppColors.EMERALD
+        strokeWidth = 3.5f
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val downFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = (0x2E000000 or (AppColors.EMERALD and 0x00FFFFFF))
+        style = Paint.Style.FILL
+    }
+    private val upStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AppColors.CYAN
+        strokeWidth = 2.5f
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val path = Path()
+    private val fillPath = Path()
+
+    fun updateSamples(down: List<Long>, up: List<Long>) {
+        downSamples = down
+        upSamples = up
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat().coerceAtLeast(1f)
+        val h = height.toFloat().coerceAtLeast(1f)
+        canvas.drawLine(0f, h * 0.5f, w, h * 0.5f, gridPaint)
+
+        val maxD = downSamples.maxOrNull() ?: 0L
+        val maxU = upSamples.maxOrNull() ?: 0L
+        val peak = maxOf(1024L, maxOf(maxD, maxU)).toFloat()
+
+        if (downSamples.size >= 2) {
+            buildLinePath(downSamples, w, h, peak, path)
+            fillPath.set(path)
+            fillPath.lineTo(w, h)
+            fillPath.lineTo(0f, h)
+            fillPath.close()
+            canvas.drawPath(fillPath, downFillPaint)
+            canvas.drawPath(path, downStrokePaint)
+        }
+        if (upSamples.size >= 2) {
+            buildLinePath(upSamples, w, h, peak, path)
+            canvas.drawPath(path, upStrokePaint)
+        }
+    }
+
+    private fun buildLinePath(samples: List<Long>, w: Float, h: Float, peak: Float, out: Path) {
+        out.reset()
+        val count = samples.size
+        if (count < 2) return
+        val stepX = w / (count - 1).toFloat()
+        for (i in 0 until count) {
+            val x = i * stepX
+            val ratio = (samples[i].toFloat() / peak).coerceIn(0f, 1f)
+            val y = h - 4f - ratio * (h - 8f)
+            if (i == 0) out.moveTo(x, y) else out.lineTo(x, y)
+        }
+    }
 }

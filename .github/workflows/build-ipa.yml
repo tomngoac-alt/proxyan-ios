@@ -250,20 +250,23 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v6.1
-          name: "Proxyan Client v6.1 — SeekBar & Mini-Player nhạc + Playlist/Shuffle + Backup AES-256 + Vân tay Android + Lọc Quốc gia + AMOLED + Widget Android"
+          tag_name: v7.0
+          name: "Proxyan Client v7.0 — Fix Lock Screen iOS + Lời bài hát đồng bộ + Nhập Playlist YT + Biểu đồ Tốc độ + Điểm IP Sạch & Mở khóa + Smart Latency & Đổi node nhanh"
           body: |
-            Bản phát hành hợp nhất **v6.1** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành lớn hợp nhất **v7.0** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v6.1:**
-            - **🎵 Proxyan Music Pro**: Thanh tua thời gian (`SeekBar` / `Slider`) + hiển thị `01:23 / 03:45`, **Mini-Player nổi** khi chuyển sang tab khác, nút **Trộn bài (🔀 Shuffle)**, mục **🕘 Gần đây** & **📂 Playlist riêng**
-            - **🔐 Bảo mật hoàn thiện**: **Mở khóa Vân tay / Khuôn mặt** cho App Lock trên Android (`BiometricPrompt`) + **Sao lưu mã hóa AES-256-GCM bằng mật khẩu** tương thích chéo giữa iOS ↔ Android
-            - **🎨 Quản lý Node & Giao diện**: **Lọc node nhanh theo Quốc gia** (`🇻🇳 🇸🇬 🇯🇵 🇺🇸...`) 1 chạm trên Trang chủ, **Theme AMOLED đen thuần** tiết kiệm pin, và **Widget màn hình chính cho Android** (bật/tắt VPN 1 chạm đồng bộ với iOS Widget)
+            **Điểm mới nổi bật trên v7.0 (iOS + Android):**
+            1. **🔒 Fix triệt để Màn hình khóa iOS & Tai nghe Bluetooth/AirPods**: Khắc phục hoàn toàn lỗi `"iPhone — Không phát"` khi nghe YouTube tắt màn hình (giữ phiên âm thanh chuẩn MediaRemote + ảnh bìa + tua trực tiếp trên Lock Screen + tự dừng khi rút tai nghe / có cuộc gọi đến).
+            2. **🎤 Lời bài hát đồng bộ (Lyrics) + Tốc độ phát (`0.75x–2.0x`) + Hẹn ngủ `"⏹ Hết bài này"`**: Tự tải lời bài hát miễn phí từ LRCLIB và highlight từng câu theo thời gian thực.
+            3. **📋 Nhập Playlist YouTube (`?list=...`) + Tự nối nhạc liên quan (Autoplay) + Phát tiếp theo (`⏭+`)**: Dán link playlist YouTube là kéo nguyên danh sách vào hàng đợi.
+            4. **📈 Biểu đồ Tốc độ thời gian thực (Live Speed Graph) + Thống kê 7/30 ngày + Giới hạn Data ngày**: Vẽ sóng tốc độ ↑/↓ trực tiếp trên Trang chủ, cảnh báo & tùy chọn tự ngắt VPN khi vượt mức dung lượng ngày.
+            5. **🌐 Chấm điểm IP Sạch (0–100) & Kiểm tra Mở khóa sâu**: Phân loại IP Dân cư vs Datacenter/VPS và kiểm tra 1 chạm ChatGPT, Claude, Gemini, Netflix (Full vùng vs Chỉ Originals), TikTok, YouTube, Telegram.
+            6. **⚡ Đổi node nhanh 1 chạm từ thông báo Android + Chế độ danh sách gọn (`☰ Gọn`) + Smart Latency Switch**: Tự chuyển sang node Ghim ★ nhanh hơn nếu ping hiện tại chậm > 400ms.
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

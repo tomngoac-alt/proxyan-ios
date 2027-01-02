@@ -900,6 +900,16 @@ fun MainActivity.buildRoutingTab(): View {
         SharedStore.saveConfig(config)
         saveConfigAndRefresh()
     })
+    tunCard.addView(toggleRowBlock(
+        ctx,
+        "⚡ Tự chuyển node nhanh hơn khi Ping > 400ms (Smart Latency)",
+        "Tự kiểm tra độ trễ định kỳ và chuyển sang node Ghim ★ nhanh hơn nếu ping hiện tại quá cao.",
+        config.smartLatencySwitch
+    ) { v ->
+        config.smartLatencySwitch = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+    })
     root.addView(tunCard)
 
     // ==================== 4B. HOTSPOT / LAN PROXY SHARE (2-IN-1 v5.4) ====================

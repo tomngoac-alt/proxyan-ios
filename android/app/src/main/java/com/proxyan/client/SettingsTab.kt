@@ -112,6 +112,17 @@ fun MainActivity.buildSettingsTab(): View {
     })
     appCard.addView(settingsToggleBlock(
         ctx,
+        "⚡ Tự chuyển node nhanh hơn khi Ping > 400ms (Smart Latency)",
+        "Định kỳ kiểm tra độ trễ ngầm, tự động đổi sang node Ghim ★ nhanh hơn nếu mạng hiện tại chậm kéo dài.",
+        config.smartLatencySwitch
+    ) { v ->
+        config.smartLatencySwitch = v
+        SharedStore.saveConfig(config)
+        saveConfigAndRefresh()
+        if (VpnManager.isActiveOrBusy()) doStartVpn(true)
+    })
+    appCard.addView(settingsToggleBlock(
+        ctx,
         "📡 Phát VPN qua Hotspot / LAN (SOCKS5 :${config.lanShareSocksPort} & HTTP :${config.lanShareHttpPort})",
         "Cho iPhone / Laptop nối Hotspot dùng chung đường truyền VPN của máy này.",
         config.enableLanShare
@@ -705,6 +716,56 @@ fun MainActivity.buildSettingsTab(): View {
     lCol.addView(lifeSubTv)
     Ui.addRowItem(trRow, lCol, 1f, 8)
     trCard.addView(trRow)
+
+    // v7.0: Today / 7d / 30d daily traffic stats strip
+    val dayRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+    fun makeDayBox(label: String, color: Int): Pair<LinearLayout, TextView> {
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 8)
+            setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6), Ui.dp(ctx, 6))
+        }
+        box.addView(Ui.text(ctx, label, 9f, AppColors.TEXT_SUB, bold = true).apply { gravity = Gravity.CENTER })
+        val tv = Ui.text(ctx, "0 B", 11.5f, color, bold = true, mono = true).apply { gravity = Gravity.CENTER }
+        box.addView(tv)
+        return box to tv
+    }
+    val (todayBox, todayValTv) = makeDayBox("HÔM NAY", AppColors.CYAN)
+    val (d7Box, d7ValTv) = makeDayBox("7 NGÀY", AppColors.TEXT_MAIN)
+    val (d30Box, d30ValTv) = makeDayBox("30 NGÀY", AppColors.EMERALD)
+    Ui.addRowItem(dayRow, todayBox, 1f)
+    Ui.addRowItem(dayRow, d7Box, 1f, 6)
+    Ui.addRowItem(dayRow, d30Box, 1f, 6)
+    trCard.addView(dayRow)
+
+    // v7.0: Daily Data Limit Guard presets
+    trCard.addView(Ui.text(ctx, "Hạn mức Data mỗi ngày (cảnh báo / tự ngắt):", 11f, AppColors.TEXT_SUB, bold = true).apply {
+        setPadding(0, Ui.dp(ctx, 10), 0, Ui.dp(ctx, 4))
+    })
+    val limitPresets = listOf("Tắt" to 0, "1 GB" to 1024, "3 GB" to 3072, "5 GB" to 5120, "10 GB" to 10240)
+    val limitChips = limitPresets.map { (lbl, mb) ->
+        Ui.chip(ctx, lbl, config.dailyDataLimitMB == mb, AppColors.BLUE) {
+            config.dailyDataLimitMB = mb
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+            rebuildCurrentTab()
+        }
+    }
+    trCard.addView(Ui.horizontalChips(ctx, limitChips))
+    if (config.dailyDataLimitMB > 0) {
+        trCard.addView(settingsToggleBlock(
+            ctx,
+            "🛑 Tự ngắt VPN khi vượt hạn mức ngày (${config.dailyDataLimitMB} MB)",
+            null,
+            config.autoStopOnDataLimit
+        ) { v ->
+            config.autoStopOnDataLimit = v
+            SharedStore.saveConfig(config)
+            saveConfigAndRefresh()
+        })
+    }
+
     fun updateTrafficUi() {
         val su = VpnManager.sessionUp
         val sd = VpnManager.sessionDown
@@ -714,10 +775,87 @@ fun MainActivity.buildSettingsTab(): View {
         val ld = SharedStore.lifetimeDown
         lifeValTv.text = SharedStore.formatBytes(lu + ld)
         lifeSubTv.text = "↑ ${SharedStore.formatBytes(lu)}  ↓ ${SharedStore.formatBytes(ld)}"
+        todayValTv.text = SharedStore.formatBytes(SharedStore.todayTrafficBytes())
+        d7ValTv.text = SharedStore.formatBytes(SharedStore.lastDaysTrafficBytes(7))
+        d30ValTv.text = SharedStore.formatBytes(SharedStore.lastDaysTrafficBytes(30))
     }
     updateTrafficUi()
     liveUpdaters.add { updateTrafficUi() }
     root.addView(trCard)
+
+    // ==================== IP CLEANLINESS SCORE & DEEP UNLOCK (v7.0) ====================
+    val ipQualCard = Ui.card(ctx, 14)
+    ipQualCard.addView(Ui.sectionTitle(ctx, "🌐 KIỂM TRA IP SẠCH & MỞ KHÓA DỊCH VỤ (v7.0)", AppColors.EMERALD))
+    val ipQualBtn = Ui.actionButton(
+        ctx,
+        if (isCheckingIpQuality) "⏳ Đang chấm điểm IP & kiểm tra AI/Netflix/TikTok..." else "🌐 Kiểm tra IP Sạch & Mở khóa (AI • Netflix • TikTok)",
+        AppColors.EMERALD,
+        heightDp = 38,
+        textSizeSp = 12f
+    ) {
+        if (!isCheckingIpQuality) runIpQualityCheck()
+    }
+    (ipQualBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8)
+    ipQualCard.addView(ipQualBtn)
+    val ipQualBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    ipQualCard.addView(ipQualBox)
+    fun renderIpQual() {
+        ipQualBtn.text = if (isCheckingIpQuality) "⏳ Đang chấm điểm IP & kiểm tra AI/Netflix/TikTok..." else "🌐 Kiểm tra IP Sạch & Mở khóa (AI • Netflix • TikTok)"
+        ipQualBox.removeAllViews()
+        val rep = ipQualityReport
+        if (rep == null) {
+            ipQualBox.addView(Ui.text(
+                ctx,
+                if (isCheckingIpQuality) "Đang phân loại IP dân cư/Datacenter và kiểm tra ChatGPT, Claude, Gemini, Netflix Full/Originals, TikTok..." else "Bấm để chấm điểm độ sạch IP (0–100) và kiểm tra mở khóa AI, Netflix, TikTok, YouTube, Telegram.",
+                11f,
+                AppColors.TEXT_SUB
+            ))
+            return
+        }
+        val hdr = Ui.hRow(ctx)
+        Ui.addRowItem(hdr, Ui.text(ctx, rep.ipTypeLabel, 12f, if (rep.isCleanResidential) AppColors.EMERALD else AppColors.AMBER, bold = true), 1f)
+        val scoreBg = when {
+            rep.score >= 80 -> AppColors.EMERALD
+            rep.score >= 60 -> AppColors.AMBER
+            else -> AppColors.RED
+        }
+        hdr.addView(TextView(ctx).apply {
+            text = "Điểm sạch: ${rep.score}/100"
+            setTextColor(AppColors.TEXT_MAIN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+            background = Ui.roundedBg(ctx, scoreBg, 6)
+            setPadding(Ui.dp(ctx, 8), Ui.dp(ctx, 3), Ui.dp(ctx, 8), Ui.dp(ctx, 3))
+        })
+        ipQualBox.addView(hdr)
+        ipQualBox.addView(Ui.text(ctx, "${rep.ip} • ${rep.country}${if (rep.isp.isEmpty()) "" else " • ${rep.isp}"}", 10.5f, AppColors.TEXT_SUB, mono = true).apply {
+            setPadding(0, Ui.dp(ctx, 4), 0, Ui.dp(ctx, 4))
+        })
+        fun qLine(title: String, value: String, color: Int) {
+            val r = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 3), 0, 0) }
+            Ui.addRowItem(r, Ui.text(ctx, title, 11f, AppColors.TEXT_SUB, bold = true), 0.7f)
+            Ui.addRowItem(r, Ui.text(ctx, value, 11f, color, bold = true), 1.6f, 6)
+            ipQualBox.addView(r)
+        }
+        qLine("Netflix", rep.netflixStatus, if (rep.netflixStatus.startsWith("✓")) AppColors.EMERALD else AppColors.AMBER)
+        qLine("AI", rep.aiSummary, if (rep.aiSummary.startsWith("✓")) AppColors.EMERALD else AppColors.RED)
+        qLine("TikTok", rep.tiktokStatus, if (rep.tiktokStatus.startsWith("✓")) AppColors.EMERALD else AppColors.AMBER)
+        val svcChips = rep.services.map { svc ->
+            val ok = svc.status is ServiceStatus.Ok
+            Ui.chip(ctx, "${if (ok) "✓" else "✕"} ${svc.name.replace(" AI", "")}", ok, AppColors.EMERALD) {}
+        }
+        ipQualBox.addView(Ui.horizontalChips(ctx, svcChips).apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 6)
+        })
+    }
+    renderIpQual()
+    liveUpdaters.add { renderIpQual() }
+    root.addView(ipQualCard)
 
     // ==================== DIAGNOSTICS ====================
     val diagCard = Ui.card(ctx, 14)

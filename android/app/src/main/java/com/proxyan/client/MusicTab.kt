@@ -84,7 +84,7 @@ fun MainActivity.ensureMusicWebView(): WebView {
             fun onState(state: String) {
                 runOnUiThread {
                     when {
-                        state == "ended" -> MusicController.playNext(this@ensureMusicWebView)
+                        state == "ended" -> MusicController.playNext(this@ensureMusicWebView, fromEnded = true)
                         state == "playing" -> {
                             MusicController.isPlaying = true
                             MusicController.notifyChanged()
@@ -137,7 +137,7 @@ fun MainActivity.ensureMusicWebView(): WebView {
                     videoId:'$safeId',
                     playerVars:{autoplay:1,playsinline:1,rel:0,modestbranding:1,enablejsapi:1},
                     events:{
-                      onReady:function(e){try{e.target.playVideo();}catch(err){}},
+                      onReady:function(e){try{e.target.setPlaybackRate(${MusicController.playbackSpeed});e.target.playVideo();}catch(err){}},
                       onStateChange:function(e){
                         try{
                           if(e.data===0) AndroidMusicBridge.onState('ended');
@@ -174,6 +174,9 @@ fun MainActivity.ensureMusicWebView(): WebView {
     }
     MusicController.webSeekCallback = { sec ->
         wv.evaluateJavascript("if(window.ytPlayer&&window.ytPlayer.seekTo){window.ytPlayer.seekTo($sec,true);}", null)
+    }
+    MusicController.webSpeedCallback = { sp ->
+        wv.evaluateJavascript("if(window.ytPlayer&&window.ytPlayer.setPlaybackRate){window.ytPlayer.setPlaybackRate($sp);}", null)
     }
     return wv
 }
@@ -430,6 +433,68 @@ fun MainActivity.buildMusicTab(): View {
     Ui.addRowItem(ctrlRow, repBtn, 0.7f, 5)
     playerCard.addView(ctrlRow)
 
+    // v7.0 Synced Lyrics, Playback Speed & Autoplay Row
+    val extraCtrlRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+    val lyrBtn = Ui.smallButton(ctx, if (MusicController.showLyricsPanel) "🎤 Ẩn lời" else "🎤 Lời bài hát", if (MusicController.showLyricsPanel) AppColors.EMERALD else AppColors.PILL_DARK, AppColors.TEXT_MAIN, 30) {
+        MusicController.showLyricsPanel = !MusicController.showLyricsPanel
+        if (MusicController.showLyricsPanel && MusicController.lyricsResult == null) MusicController.loadLyricsForCurrent()
+        rebuildCurrentTab()
+    }
+    extraCtrlRow.addView(lyrBtn)
+    val speedBtn = Ui.smallButton(ctx, String.format(java.util.Locale.US, "⏩ %.2gx", MusicController.playbackSpeed), AppColors.PILL_DARK, AppColors.CYAN, 30) {
+        val speeds = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
+        val idx = speeds.indexOfFirst { kotlin.math.abs(it - MusicController.playbackSpeed) < 0.05 }
+        val next = speeds[(idx + 1) % speeds.size]
+        MusicController.setPlaybackSpeed(next)
+        rebuildCurrentTab()
+    }.apply { Ui.setMargins(this, 6, 0, 0, 0) }
+    extraCtrlRow.addView(speedBtn)
+    val autoBtn = Ui.smallButton(ctx, if (MusicController.autoplayRelated) "∞ Autoplay ON" else "∞ Autoplay OFF", AppColors.PILL_DARK, if (MusicController.autoplayRelated) AppColors.EMERALD else AppColors.TEXT_SUB, 30) {
+        MusicController.autoplayRelated = !MusicController.autoplayRelated
+        rebuildCurrentTab()
+    }.apply { Ui.setMargins(this, 6, 0, 0, 0) }
+    extraCtrlRow.addView(autoBtn)
+    playerCard.addView(extraCtrlRow)
+
+    val lyrBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = Ui.roundedBg(ctx, AppColors.BG_DARK, 9)
+        setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 10), Ui.dp(ctx, 8))
+        visibility = if (MusicController.showLyricsPanel) View.VISIBLE else View.GONE
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Ui.dp(ctx, 8)
+        }
+    }
+    playerCard.addView(lyrBox)
+    fun renderLyricsBox() {
+        lyrBox.visibility = if (MusicController.showLyricsPanel) View.VISIBLE else View.GONE
+        if (!MusicController.showLyricsPanel) return
+        lyrBox.removeAllViews()
+        when {
+            MusicController.isLoadingLyrics -> lyrBox.addView(Ui.text(ctx, "⏳ Đang tìm lời bài hát trên LRCLIB...", 11.5f, AppColors.CYAN))
+            MusicController.lyricsResult != null -> {
+                val lyr = MusicController.lyricsResult!!
+                lyrBox.addView(Ui.text(ctx, if (lyr.isSynced) "🎤 LỜI ĐỒNG BỘ (SYNCED LYRICS)" else "🎤 LỜI BÀI HÁT", 10f, AppColors.EMERALD, bold = true))
+                if (lyr.isSynced) {
+                    val activeIdx = lyr.lines.indexOfLast { it.timeSec <= MusicController.currentTimeSec + 0.4 }
+                    val start = maxOf(0, activeIdx - 2)
+                    val end = minOf(lyr.lines.size, start + 8)
+                    for (i in start until end) {
+                        val ln = lyr.lines[i]
+                        lyrBox.addView(Ui.text(ctx, ln.text, if (i == activeIdx) 13.5f else 11.5f, if (i == activeIdx) AppColors.EMERALD else AppColors.TEXT_SUB, bold = i == activeIdx).apply {
+                            setPadding(0, Ui.dp(ctx, 3), 0, 0)
+                        })
+                    }
+                } else {
+                    lyrBox.addView(Ui.text(ctx, lyr.plainText.take(1500), 11.5f, AppColors.TEXT_MAIN).apply { setPadding(0, Ui.dp(ctx, 4), 0, 0) })
+                }
+            }
+            MusicController.lyricsError.isNotEmpty() -> lyrBox.addView(Ui.text(ctx, MusicController.lyricsError, 11.5f, AppColors.AMBER))
+        }
+    }
+    renderLyricsBox()
+    liveUpdaters.add { renderLyricsBox() }
+
     // Custom Sleep Timer (Minutes or Hours)
     playerCard.addView(Ui.divider(ctx))
     val sleepHead = Ui.hRow(ctx)
@@ -442,7 +507,7 @@ fun MainActivity.buildMusicTab(): View {
     playerCard.addView(sleepHead)
 
     val presetRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
-    val presets = listOf("15 phút" to 15, "30 phút" to 30, "1 giờ" to 60, "2 giờ" to 120)
+    val presets = listOf("15 phút" to 15, "30 phút" to 30, "1 giờ" to 60)
     presets.forEachIndexed { idx, (lbl, mins) ->
         val b = Ui.actionButton(ctx, lbl, AppColors.PILL_DARK, heightDp = 30, textSizeSp = 11f, radiusDp = 7) {
             MusicController.startSleepTimer(ctx, mins)
@@ -450,6 +515,11 @@ fun MainActivity.buildMusicTab(): View {
         }
         Ui.addRowItem(presetRow, b, 1f, if (idx == 0) 0 else 6)
     }
+    val endSongBtn = Ui.actionButton(ctx, if (MusicController.stopAfterCurrentTrack) "⏹ Hết bài ✓" else "⏹ Hết bài", if (MusicController.stopAfterCurrentTrack) AppColors.AMBER else AppColors.PILL_DARK, heightDp = 30, textSizeSp = 10.5f, radiusDp = 7) {
+        MusicController.stopAfterCurrentTrack = !MusicController.stopAfterCurrentTrack
+        rebuildCurrentTab()
+    }
+    Ui.addRowItem(presetRow, endSongBtn, 1.1f, 6)
     playerCard.addView(presetRow)
 
     val customSleepRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
@@ -535,6 +605,36 @@ fun MainActivity.buildMusicTab(): View {
             }
         }.apply { Ui.setMargins(this, 8, 0, 0, 0) })
         plCard.addView(addRow)
+        var ytPlUrl = ""
+        val ytRow = Ui.hRow(ctx).apply { setPadding(0, 0, 0, Ui.dp(ctx, 6)) }
+        Ui.addRowItem(ytRow, Ui.editText(ctx, "", "Dán link Playlist YouTube (?list=...)", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI) { ytPlUrl = it }, 1f)
+        ytRow.addView(Ui.smallButton(ctx, if (MusicController.isImportingPlaylist) "⏳" else "📥 Nhập YT", AppColors.BLUE, AppColors.TEXT_MAIN, 38) {
+            val u = ytPlUrl.trim()
+            if (u.isNotEmpty() && !MusicController.isImportingPlaylist) {
+                MusicController.isImportingPlaylist = true
+                rebuildCurrentTab()
+                NetworkChecker.fetchYoutubePlaylist(SharedStore.youtubeApiKey, u) { res ->
+                    MusicController.isImportingPlaylist = false
+                    res.onSuccess { list ->
+                        if (list.isNotEmpty()) {
+                            val pls = SharedStore.loadMusicPlaylists()
+                            val n = draftPl.trim().ifEmpty { "YouTube Playlist (${list.size})" }
+                            pls.add(0, MusicPlaylist(name = n, tracks = list.toMutableList()))
+                            SharedStore.saveMusicPlaylists(pls)
+                            MusicController.tracks = list
+                            MusicController.queue = list
+                            toast("✓ Đã nhập ${list.size} bài từ YouTube Playlist")
+                        } else {
+                            MusicController.errorMessage = "Playlist trống hoặc không công khai."
+                        }
+                    }.onFailure { err ->
+                        MusicController.errorMessage = err.localizedMessage ?: "Lỗi nhập Playlist"
+                    }
+                    rebuildCurrentTab()
+                }
+            }
+        }.apply { Ui.setMargins(this, 8, 0, 0, 0) })
+        plCard.addView(ytRow)
         for (pl in SharedStore.loadMusicPlaylists()) {
             val row = Ui.hRow(ctx).apply {
                 background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 9)
@@ -618,6 +718,19 @@ fun MainActivity.buildMusicTab(): View {
         col.addView(Ui.text(ctx, track.title, 13f, if (isCur) AppColors.EMERALD else AppColors.TEXT_MAIN, bold = true))
         col.addView(Ui.text(ctx, track.channel, 11f, AppColors.TEXT_SUB))
         Ui.addRowItem(rowCard, col, 1f)
+        rowCard.addView(TextView(ctx).apply {
+            text = "⏭+"
+            gravity = Gravity.CENTER
+            setTextColor(AppColors.CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(Ui.dp(ctx, 6), Ui.dp(ctx, 4), Ui.dp(ctx, 4), Ui.dp(ctx, 4))
+            isClickable = true
+            setOnClickListener {
+                MusicController.addToPlayNext(track)
+                toast("⏭ Đã xếp \"${track.title}\" phát tiếp theo")
+            }
+        })
         val favBtn = TextView(ctx).apply {
             text = if (isFav) "❤️" else "🤍"
             gravity = Gravity.CENTER

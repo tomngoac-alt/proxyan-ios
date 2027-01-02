@@ -110,6 +110,10 @@ private func mergingUserRules(into target: ProxyConfigModel, from current: Proxy
     next.serviceMediaProfileId = current.serviceMediaProfileId
     next.serviceSocialProfileId = current.serviceSocialProfileId
     next.enableTrafficInspector = current.enableTrafficInspector
+    next.compactServerList = current.compactServerList
+    next.smartLatencySwitch = current.smartLatencySwitch
+    next.dailyDataLimitMB = current.dailyDataLimitMB
+    next.autoStopOnDataLimit = current.autoStopOnDataLimit
     return next
 }
 
@@ -1376,6 +1380,18 @@ private struct HomeTabView: View {
                             .cornerRadius(7)
                     }
                 }
+                Button(action: {
+                    config.compactServerList.toggle()
+                    SharedStore.saveConfig(config)
+                }) {
+                    Text(config.compactServerList ? "☰ Gọn" : "▤ Đủ")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(config.compactServerList ? AppTheme.emerald : AppTheme.textSub)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.pillDark)
+                        .cornerRadius(7)
+                }
                 Button(action: { onPingAll(displayedProfiles) }) {
                     Text(vpn.isPingingAll ? "Đang đo..." : "⚡ Ping")
                         .font(.system(size: 11, weight: .bold))
@@ -1513,6 +1529,7 @@ private struct HomeTabView: View {
                         active: isActiveConfig(item.config, config),
                         pingVal: vpn.profilePings[item.id],
                         canDelete: profiles.count > 1,
+                        compact: config.compactServerList,
                         onSelect: { onSelect(item) },
                         onTogglePin: { onTogglePin(item) },
                         onShowQR: { onShowProfileQR(item) },
@@ -1841,46 +1858,132 @@ private struct TelemetryStatsStrip: View {
     let isConnected: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            VStack(spacing: 2) {
-                Text("TỐC ĐỘ ↑")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(AppTheme.textSub)
-                Text(telemetry.statsSupported ? "\(SharedStore.formatBytes(telemetry.speedUp))/s" : "--")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(AppTheme.cyanAccent)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(AppTheme.pillDark)
-            .cornerRadius(9)
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(spacing: 2) {
+                    Text("TỐC ĐỘ ↑")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(AppTheme.textSub)
+                    Text(telemetry.statsSupported ? "\(SharedStore.formatBytes(telemetry.speedUp))/s" : "--")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(AppTheme.cyanAccent)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(AppTheme.pillDark)
+                .cornerRadius(9)
 
-            VStack(spacing: 2) {
-                Text("TỐC ĐỘ ↓")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(AppTheme.textSub)
-                Text(telemetry.statsSupported ? "\(SharedStore.formatBytes(telemetry.speedDown))/s" : "--")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(AppTheme.emerald)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(AppTheme.pillDark)
-            .cornerRadius(9)
+                VStack(spacing: 2) {
+                    Text("TỐC ĐỘ ↓")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(AppTheme.textSub)
+                    Text(telemetry.statsSupported ? "\(SharedStore.formatBytes(telemetry.speedDown))/s" : "--")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(AppTheme.emerald)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(AppTheme.pillDark)
+                .cornerRadius(9)
 
-            VStack(spacing: 2) {
-                Text("TỔNG DÙNG")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(AppTheme.textSub)
-                Text(SharedStore.formatBytes(telemetry.lifetimeUp + telemetry.lifetimeDown))
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(.white)
+                VStack(spacing: 2) {
+                    Text("TỔNG DÙNG")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(AppTheme.textSub)
+                    Text(SharedStore.formatBytes(telemetry.lifetimeUp + telemetry.lifetimeDown))
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(AppTheme.pillDark)
+                .cornerRadius(9)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(AppTheme.pillDark)
-            .cornerRadius(9)
+
+            if isConnected && telemetry.statsSupported {
+                LiveSpeedSparkline(
+                    downSamples: telemetry.speedHistoryDown,
+                    upSamples: telemetry.speedHistoryUp
+                )
+            }
         }
+    }
+}
+
+private struct LiveSpeedSparkline: View {
+    let downSamples: [Double]
+    let upSamples: [Double]
+
+    private var peakValue: Double {
+        let maxD = downSamples.max() ?? 0
+        let maxU = upSamples.max() ?? 0
+        return max(1024.0, max(maxD, maxU))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("📈 BIỂU ĐỒ TỐC ĐỘ THỜI GIAN THỰC")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(AppTheme.textSub)
+                Spacer()
+                Text("Đỉnh: \(SharedStore.formatBytes(UInt64(peakValue)))/s")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(AppTheme.textSub)
+            }
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let h = max(1, geo.size.height)
+                let peak = peakValue
+                ZStack {
+                    // Subtle horizontal grid
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: h * 0.5))
+                        p.addLine(to: CGPoint(x: w, y: h * 0.5))
+                    }
+                    .stroke(AppTheme.borderDark.opacity(0.6), style: StrokeStyle(lineWidth: 0.7, dash: [3, 3]))
+
+                    if downSamples.count >= 2 {
+                        sparklineFill(samples: downSamples, w: w, h: h, peak: peak)
+                            .fill(AppTheme.emerald.opacity(0.18))
+                        sparklinePath(samples: downSamples, w: w, h: h, peak: peak)
+                            .stroke(AppTheme.emerald, lineWidth: 1.8)
+                    }
+                    if upSamples.count >= 2 {
+                        sparklinePath(samples: upSamples, w: w, h: h, peak: peak)
+                            .stroke(AppTheme.cyanAccent, lineWidth: 1.3)
+                    }
+                }
+            }
+            .frame(height: 44)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(AppTheme.pillDark)
+        .cornerRadius(9)
+    }
+
+    private func sparklinePath(samples: [Double], w: CGFloat, h: CGFloat, peak: Double) -> Path {
+        Path { p in
+            let count = samples.count
+            guard count >= 2 else { return }
+            let stepX = w / CGFloat(count - 1)
+            for (i, val) in samples.enumerated() {
+                let x = CGFloat(i) * stepX
+                let ratio = CGFloat(min(1.0, max(0.0, val / peak)))
+                let y = h - 3 - ratio * (h - 6)
+                if i == 0 { p.move(to: CGPoint(x: x, y: y)) }
+                else { p.addLine(to: CGPoint(x: x, y: y)) }
+            }
+        }
+    }
+
+    private func sparklineFill(samples: [Double], w: CGFloat, h: CGFloat, peak: Double) -> Path {
+        var p = sparklinePath(samples: samples, w: w, h: h, peak: peak)
+        p.addLine(to: CGPoint(x: w, y: h))
+        p.addLine(to: CGPoint(x: 0, y: h))
+        p.closeSubpath()
+        return p
     }
 }
 
@@ -2023,6 +2126,7 @@ private struct ServerRowView: View {
     let active: Bool
     let pingVal: Int?
     let canDelete: Bool
+    let compact: Bool
     let onSelect: () -> Void
     let onTogglePin: () -> Void
     let onShowQR: () -> Void
@@ -2033,38 +2137,45 @@ private struct ServerRowView: View {
     var body: some View {
         HStack(spacing: 4) {
             Button(action: onSelect) {
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 6 : 8) {
                     Text(item.config.protocolType.badge)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .font(.system(size: compact ? 8 : 9, weight: .bold, design: .monospaced))
                         .foregroundColor(.white)
-                        .frame(width: 42, height: 26)
+                        .frame(width: compact ? 36 : 42, height: compact ? 20 : 26)
                         .background(AppTheme.badgeColor(for: item.config.protocolType))
                         .cornerRadius(6)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    if compact {
                         Text(item.displayFlagAndName)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                        HStack(spacing: 4) {
-                            if let grp = item.groupName, !grp.isEmpty {
-                                Text(grp)
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundColor(AppTheme.cyanAccent)
-                                    .lineLimit(1)
-                                Text("•")
-                                    .font(.system(size: 9))
-                                    .foregroundColor(AppTheme.textSub)
-                            }
-                            Text("\(item.config.host):\(String(item.config.port))")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(AppTheme.textSub)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.displayFlagAndName)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundColor(.white)
                                 .lineLimit(1)
-                            if !item.config.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
-                                Text("• SNI:\(item.config.nodeSpoofSni)")
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .foregroundColor(AppTheme.emerald)
+                            HStack(spacing: 4) {
+                                if let grp = item.groupName, !grp.isEmpty {
+                                    Text(grp)
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundColor(AppTheme.cyanAccent)
+                                        .lineLimit(1)
+                                    Text("•")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(AppTheme.textSub)
+                                }
+                                Text("\(item.config.host):\(String(item.config.port))")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AppTheme.textSub)
                                     .lineLimit(1)
+                                if !item.config.nodeSpoofSni.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    Text("• SNI:\(item.config.nodeSpoofSni)")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundColor(AppTheme.emerald)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                     }
@@ -2090,47 +2201,49 @@ private struct ServerRowView: View {
                 Image(systemName: item.isPinned ? "star.fill" : "star")
                     .font(.system(size: 12))
                     .foregroundColor(item.isPinned ? AppTheme.amber : AppTheme.textSub.opacity(0.65))
-                    .padding(4)
+                    .padding(compact ? 3 : 4)
             }
 
-            Button(action: onShowQR) {
-                Image(systemName: "qrcode")
-                    .font(.system(size: 12))
-                    .foregroundColor(AppTheme.cyanAccent)
-                    .padding(4)
-            }
-
-            Button(action: onEdit) {
-                Image(systemName: "pencil")
-                    .font(.system(size: 12))
-                    .foregroundColor(AppTheme.textSub)
-                    .padding(4)
-            }
-
-            Button(action: onCopy) {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 11))
-                    .foregroundColor(AppTheme.textSub)
-                    .padding(4)
-            }
-
-            if canDelete {
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
+            if !compact {
+                Button(action: onShowQR) {
+                    Image(systemName: "qrcode")
                         .font(.system(size: 12))
-                        .foregroundColor(.red.opacity(0.8))
+                        .foregroundColor(AppTheme.cyanAccent)
                         .padding(4)
+                }
+
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppTheme.textSub)
+                        .padding(4)
+                }
+
+                Button(action: onCopy) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11))
+                        .foregroundColor(AppTheme.textSub)
+                        .padding(4)
+                }
+
+                if canDelete {
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .foregroundColor(.red.opacity(0.8))
+                            .padding(4)
+                    }
                 }
             }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 10)
+        .padding(.vertical, compact ? 6 : 10)
         .background(AppTheme.pillDark)
         .overlay(
-            RoundedRectangle(cornerRadius: 11)
+            RoundedRectangle(cornerRadius: compact ? 8 : 11)
                 .stroke(active ? AppTheme.emerald : (item.isPinned ? AppTheme.amber.opacity(0.55) : AppTheme.borderDark), lineWidth: active ? 1.5 : 1)
         )
-        .cornerRadius(11)
+        .cornerRadius(compact ? 8 : 11)
     }
 }
 
@@ -3068,6 +3181,11 @@ private struct RoutingTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("⚡ Tự chuyển node nhanh hơn khi Ping > 400ms (Smart Latency)", isOn: $config.smartLatencySwitch)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.smartLatencySwitch) { _ in SharedStore.saveConfig(config) }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -3531,6 +3649,11 @@ private struct SettingsTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
+
+                        Toggle("⚡ Tự chuyển node nhanh hơn khi Ping > 400ms (Smart Latency)", isOn: $config.smartLatencySwitch)
+                            .font(.system(size: 14))
+                            .foregroundColor(.white)
+                            .onChange(of: config.smartLatencySwitch) { _ in SharedStore.saveConfig(config) }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -4073,7 +4196,70 @@ private struct SettingsTabView: View {
                         .cornerRadius(14)
                     }
 
-                    SettingsTrafficCard(telemetry: vpn.telemetry, onResetLifetime: onResetLifetime)
+                    SettingsTrafficCard(telemetry: vpn.telemetry, config: $config, onResetLifetime: onResetLifetime)
+
+                    // v7.0 IP Cleanliness Score & Deep Unlock Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🌐 KIỂM TRA IP SẠCH & MỞ KHÓA DỊCH VỤ (v7.0)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.emerald)
+
+                        Button(action: { vpn.runIpQualityCheck() }) {
+                            Text(vpn.isCheckingIpQuality ? "⏳ Đang chấm điểm IP & kiểm tra AI/Netflix/TikTok..." : "🌐 Kiểm tra IP Sạch & Mở khóa (AI • Netflix • TikTok)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 38)
+                                .background(AppTheme.emerald)
+                                .cornerRadius(9)
+                        }
+                        .disabled(vpn.isCheckingIpQuality)
+
+                        if let rep = vpn.ipQualityReport {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(rep.ipTypeLabel)
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundColor(rep.isCleanResidential ? AppTheme.emerald : AppTheme.amber)
+                                    Spacer()
+                                    Text("Điểm sạch: \(rep.score)/100")
+                                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(rep.score >= 80 ? AppTheme.emerald : (rep.score >= 60 ? AppTheme.amber : Color.red))
+                                        .cornerRadius(6)
+                                }
+                                Text("\(rep.ip) • \(rep.country)\(rep.isp.isEmpty ? "" : " • \(rep.isp)")")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(AppTheme.textSub)
+                                diagRow("Netflix", rep.netflixStatus, color: rep.netflixStatus.hasPrefix("✓") ? AppTheme.emerald : AppTheme.amber)
+                                diagRow("AI (GPT/Claude/Gemini)", rep.aiSummary, color: rep.aiSummary.hasPrefix("✓") ? AppTheme.emerald : .red)
+                                diagRow("TikTok", rep.tiktokStatus, color: rep.tiktokStatus.hasPrefix("✓") ? AppTheme.emerald : AppTheme.amber)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(rep.services) { svc in
+                                            let isOk: Bool = { if case .ok = svc.status { return true }; return false }()
+                                            Text("\(isOk ? "✓" : "✕") \(svc.name.replacingOccurrences(of: " AI", with: ""))")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundColor(isOk ? AppTheme.emerald : AppTheme.textSub)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(AppTheme.bgDark)
+                                                .cornerRadius(5)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(10)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(9)
+                        }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
 
                     // One-Tap Full Diagnostics Card (v5.6)
                     VStack(alignment: .leading, spacing: 10) {
@@ -4200,12 +4386,17 @@ private struct SettingsTabView: View {
 
 private struct SettingsTrafficCard: View {
     @ObservedObject var telemetry: TelemetryModel
+    @Binding var config: ProxyConfigModel
     let onResetLifetime: () -> Void
+
+    private let limitPresets: [(label: String, mb: Int)] = [
+        ("Tắt", 0), ("1 GB", 1024), ("3 GB", 3072), ("5 GB", 5120), ("10 GB", 10240)
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("THỐNG KÊ DUNG LƯỢNG")
+                Text("THỐNG KÊ DUNG LƯỢNG & HẠN MỨC NGÀY (v7.0)")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundColor(AppTheme.textSub)
                 Spacer()
@@ -4237,6 +4428,60 @@ private struct SettingsTrafficCard: View {
                     Text("↑ \(SharedStore.formatBytes(telemetry.lifetimeUp))  ↓ \(SharedStore.formatBytes(telemetry.lifetimeDown))")
                         .font(.system(size: 11))
                         .foregroundColor(AppTheme.textSub)
+                }
+            }
+
+            HStack(spacing: 6) {
+                VStack(spacing: 2) {
+                    Text("HÔM NAY").font(.system(size: 9, weight: .bold)).foregroundColor(AppTheme.textSub)
+                    Text(SharedStore.formatBytes(telemetry.todayBytes))
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(AppTheme.cyanAccent)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 6).background(AppTheme.pillDark).cornerRadius(8)
+
+                VStack(spacing: 2) {
+                    Text("7 NGÀY").font(.system(size: 9, weight: .bold)).foregroundColor(AppTheme.textSub)
+                    Text(SharedStore.formatBytes(telemetry.last7dBytes))
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 6).background(AppTheme.pillDark).cornerRadius(8)
+
+                VStack(spacing: 2) {
+                    Text("30 NGÀY").font(.system(size: 9, weight: .bold)).foregroundColor(AppTheme.textSub)
+                    Text(SharedStore.formatBytes(telemetry.last30dBytes))
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(AppTheme.emerald)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 6).background(AppTheme.pillDark).cornerRadius(8)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Hạn mức Data mỗi ngày (cảnh báo / tự ngắt)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(AppTheme.textSub)
+                HStack(spacing: 6) {
+                    ForEach(limitPresets, id: \.mb) { preset in
+                        Button(action: {
+                            config.dailyDataLimitMB = preset.mb
+                            SharedStore.saveConfig(config)
+                        }) {
+                            Text(preset.label)
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 28)
+                                .background(config.dailyDataLimitMB == preset.mb ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                .cornerRadius(7)
+                        }
+                    }
+                }
+                if config.dailyDataLimitMB > 0 {
+                    Toggle("🛑 Tự ngắt VPN khi vượt hạn mức ngày", isOn: $config.autoStopOnDataLimit)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white)
+                        .onChange(of: config.autoStopOnDataLimit) { _ in SharedStore.saveConfig(config) }
                 }
             }
         }

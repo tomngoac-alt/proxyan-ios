@@ -5,10 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Handler
@@ -33,8 +36,17 @@ object MusicController {
     var errorMessage: String = ""
     var repeatOne: Boolean = false
     var shuffleEnabled: Boolean = false
+    var autoplayRelated: Boolean = true
+    var stopAfterCurrentTrack: Boolean = false
+    var playbackSpeed: Double = 1.0
     var currentTimeSec: Double = 0.0
     var durationSec: Double = 0.0
+
+    var lyricsResult: LyricsResult? = null
+    var isLoadingLyrics: Boolean = false
+    var lyricsError: String = ""
+    var showLyricsPanel: Boolean = false
+    var isImportingPlaylist: Boolean = false
 
     // Custom sleep timer (supports both minutes and hours)
     var sleepRemainingSeconds: Int = 0
@@ -47,6 +59,7 @@ object MusicController {
     var webResumeCallback: (() -> Unit)? = null
     var webStopCallback: (() -> Unit)? = null
     var webSeekCallback: ((Double) -> Unit)? = null
+    var webSpeedCallback: ((Double) -> Unit)? = null
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
@@ -90,6 +103,7 @@ object MusicController {
             MusicPlaybackService.startWebKeepAlive(context, track.title, track.channel)
             webPlayCallback?.invoke(track.videoId)
         }
+        if (showLyricsPanel) loadLyricsForCurrent() else { lyricsResult = null; lyricsError = "" }
         notifyChanged()
     }
 
@@ -126,6 +140,7 @@ object MusicController {
 
     fun stopAll(context: Context) {
         isPlaying = false
+        stopAfterCurrentTrack = false
         webStopCallback?.invoke()
         cancelSleepTimer()
         MusicPlaybackService.stop(context)
@@ -139,7 +154,40 @@ object MusicController {
         notifyChanged()
     }
 
-    fun playNext(context: Context) {
+    fun setPlaybackSpeed(speed: Double) {
+        playbackSpeed = speed
+        webSpeedCallback?.invoke(speed)
+        notifyChanged()
+    }
+
+    fun addToPlayNext(track: MusicTrack) {
+        val mutable = queue.filter { it.id != track.id }.toMutableList()
+        val cur = currentTrack
+        val idx = if (cur != null) mutable.indexOfFirst { it.id == cur.id } else -1
+        if (idx >= 0) mutable.add(minOf(idx + 1, mutable.size), track) else mutable.add(0, track)
+        queue = mutable
+        notifyChanged()
+    }
+
+    fun loadLyricsForCurrent() {
+        val cur = currentTrack ?: return
+        isLoadingLyrics = true
+        lyricsError = ""
+        lyricsResult = null
+        notifyChanged()
+        NetworkChecker.fetchLyrics(cur.title, cur.channel) { res ->
+            isLoadingLyrics = false
+            res.onSuccess { lyricsResult = it }.onFailure { lyricsError = it.localizedMessage ?: "Không tìm thấy lời" }
+            notifyChanged()
+        }
+    }
+
+    fun playNext(context: Context, fromEnded: Boolean = false) {
+        if (fromEnded && stopAfterCurrentTrack) {
+            stopAfterCurrentTrack = false
+            stopAll(context)
+            return
+        }
         if (queue.isEmpty()) return
         val cur = currentTrack
         if (repeatOne && cur != null) {
@@ -154,6 +202,26 @@ object MusicController {
             }
         }
         val idx = if (cur != null) queue.indexOfFirst { it.id == cur.id } else -1
+        val isLast = (idx == queue.size - 1)
+        val apiKey = SharedStore.youtubeApiKey
+        if (fromEnded && isLast && cur != null && autoplayRelated && !cur.isLiveRadio && apiKey.isNotBlank()) {
+            val q = "${cur.title} ${cur.channel}"
+            NetworkChecker.fetchYoutubeMusic(apiKey, q) { res ->
+                res.onSuccess { related ->
+                    val existingIds = queue.map { it.id }.toSet()
+                    val fresh = related.filter { !existingIds.contains(it.id) }
+                    if (fresh.isNotEmpty()) {
+                        queue = queue + fresh.take(8)
+                        playTrack(context, fresh[0])
+                        return@fetchYoutubeMusic
+                    }
+                    playTrack(context, queue[0])
+                }.onFailure {
+                    playTrack(context, queue[0])
+                }
+            }
+            return
+        }
         val next = queue[(idx + 1).mod(queue.size)]
         playTrack(context, next)
     }
@@ -269,6 +337,14 @@ class MusicPlaybackService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var currentTitle: String = "Proxyan Music"
     private var currentSubtitle: String = "Đang phát nhạc nền"
+    private var noisyReceiverRegistered: Boolean = false
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && MusicController.isPlaying) {
+                MusicController.togglePlayPause(this@MusicPlaybackService)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -280,6 +356,15 @@ class MusicPlaybackService : Service() {
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Proxyan::MusicWakeLock")?.apply {
                 setReferenceCounted(false)
             }
+        } catch (_: Throwable) {}
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            noisyReceiverRegistered = true
         } catch (_: Throwable) {}
     }
 
@@ -385,6 +470,10 @@ class MusicPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (noisyReceiverRegistered) {
+            try { unregisterReceiver(noisyReceiver) } catch (_: Throwable) {}
+            noisyReceiverRegistered = false
+        }
         releasePlayer()
         releaseWakeLock()
         super.onDestroy()

@@ -56,6 +56,19 @@ struct FullDiagnosticsSummary: Equatable {
     let latencyMs: Int?
 }
 
+struct IpQualityReport: Equatable {
+    let ip: String
+    let country: String
+    let isp: String
+    let ipTypeLabel: String
+    let isCleanResidential: Bool
+    let score: Int
+    let netflixStatus: String
+    let aiSummary: String
+    let tiktokStatus: String
+    let services: [ServiceCheckItem]
+}
+
 /// Zero-buffer streaming speedtest: counts incoming chunk bytes and discards buffers immediately (0 MB RAM spike).
 final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
     typealias ProgressHandler = (_ mbps: Double, _ bytesPerSec: UInt64, _ progress: Double) -> Void
@@ -129,7 +142,7 @@ final class DownloadSpeedTester: NSObject, URLSessionDataDelegate {
         let newSession = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
         var req = URLRequest(url: url)
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
 
         let dataTask = newSession.dataTask(with: req)
 
@@ -616,7 +629,7 @@ enum NetworkChecker {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 12.0
-        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, _, err in
             if let err = err {
                 DispatchQueue.main.async { completion(.failure(err)) }
@@ -852,7 +865,7 @@ enum NetworkChecker {
         var req = URLRequest(url: url)
         req.timeoutInterval = 5.5
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
 
         session.dataTask(with: req) { data, _, error in
             if let data = data,
@@ -1047,7 +1060,7 @@ enum NetworkChecker {
             }.resume()
         }
 
-        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/5.7", allowClashRetry: true)
+        performFetch(userAgent: "v2rayN/6.0 Proxyan-iOS/7.0", allowClashRetry: true)
     }
 
     // MARK: - v5.7 Cloudflare WARP 1-Tap Generator & YouTube Music Data API v3
@@ -1184,7 +1197,7 @@ enum NetworkChecker {
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 10.0
-        req.setValue("Proxyan-iOS/5.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: req) { data, response, err in
             if let err = err {
                 DispatchQueue.main.async { completion(.failure(err)) }
@@ -1228,5 +1241,266 @@ enum NetworkChecker {
             }
             DispatchQueue.main.async { completion(.success(tracks)) }
         }.resume()
+    }
+
+    // MARK: - v7.0 Synced Lyrics (LRCLIB), YouTube Playlist Import & IP Cleanliness / Deep Unlock
+
+    static func cleanSongQuery(title: String, artist: String) -> String {
+        var s = title
+        let noisePatterns = [
+            #"\([^\)]*(official|video|mv|lyric|audio|hd|4k|live|ver|remix|prod)[^\)]*\)"#,
+            #"\[[^\]]*(official|video|mv|lyric|audio|hd|4k|live|ver|remix)[^\]]*\]"#,
+            #"\|.*$"#
+        ]
+        for pat in noisePatterns {
+            if let rx = try? NSRegularExpression(pattern: pat, options: .caseInsensitive) {
+                s = rx.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
+            }
+        }
+        let cleaned = s.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !artist.isEmpty && !cleaned.lowercased().contains(artist.lowercased()) && !artist.lowercased().contains("topic") && !artist.lowercased().contains("official") {
+            return "\(cleaned) \(artist)"
+        }
+        return cleaned
+    }
+
+    static func fetchLyrics(title: String, artist: String, completion: @escaping (Result<LyricsResult, Error>) -> Void) {
+        let q = cleanSongQuery(title: title, artist: artist)
+        guard !q.isEmpty,
+              var comps = URLComponents(string: "https://lrclib.net/api/search") else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 95, userInfo: [NSLocalizedDescriptionKey: "Tên bài hát không hợp lệ."])))
+            }
+            return
+        }
+        comps.queryItems = [URLQueryItem(name: "q", value: q)]
+        guard let url = comps.url else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8.0
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            guard let data = data,
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                  !arr.isEmpty else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: 96, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy lời bài hát cho \"\(q)\"."])))
+                }
+                return
+            }
+            let best = arr.first(where: { !(($0["syncedLyrics"] as? String) ?? "").isEmpty }) ?? arr[0]
+            let synced = (best["syncedLyrics"] as? String) ?? ""
+            let plain = (best["plainLyrics"] as? String) ?? ""
+            let trackTitle = (best["trackName"] as? String) ?? title
+            if !synced.isEmpty {
+                let parsed = LyricsResult.parseLrc(synced, sourceTrack: trackTitle)
+                DispatchQueue.main.async { completion(.success(parsed)) }
+            } else if !plain.isEmpty {
+                let res = LyricsResult(lines: [], plainText: plain, isSynced: false, sourceTrack: trackTitle)
+                DispatchQueue.main.async { completion(.success(res)) }
+            } else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: 97, userInfo: [NSLocalizedDescriptionKey: "Bài này là nhạc không lời hoặc chưa có lời."])))
+                }
+            }
+        }.resume()
+    }
+
+    static func extractYoutubePlaylistId(from input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let comps = URLComponents(string: trimmed),
+           let listId = comps.queryItems?.first(where: { $0.name.lowercased() == "list" })?.value,
+           !listId.isEmpty {
+            return listId
+        }
+        if !trimmed.contains("/") && !trimmed.contains(" ") && trimmed.count >= 12 {
+            return trimmed
+        }
+        return nil
+    }
+
+    static func fetchYoutubePlaylist(apiKey: String, playlistUrlOrId: String, completion: @escaping (Result<[MusicTrack], Error>) -> Void) {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 98, userInfo: [NSLocalizedDescriptionKey: "Hãy nhập YouTube Data API v3 Key trước."])))
+            }
+            return
+        }
+        guard let pid = extractYoutubePlaylistId(from: playlistUrlOrId),
+              var comps = URLComponents(string: "https://www.googleapis.com/youtube/v3/playlistItems") else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "com.proxyan.client", code: 99, userInfo: [NSLocalizedDescriptionKey: "Link hoặc ID Playlist YouTube không hợp lệ (cần chứa ?list=...)."])))
+            }
+            return
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "part", value: "snippet"),
+            URLQueryItem(name: "maxResults", value: "30"),
+            URLQueryItem(name: "playlistId", value: pid),
+            URLQueryItem(name: "key", value: key)
+        ]
+        guard let url = comps.url else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10.0
+        req.setValue("Proxyan-iOS/7.0", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: code, userInfo: [NSLocalizedDescriptionKey: "Lỗi đọc Playlist YouTube (HTTP \(code))."])))
+                }
+                return
+            }
+            if let errObj = json["error"] as? [String: Any], let msg = errObj["message"] as? String {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "com.proxyan.client", code: code, userInfo: [NSLocalizedDescriptionKey: "YouTube API: \(msg)"])))
+                }
+                return
+            }
+            let items = json["items"] as? [[String: Any]] ?? []
+            var tracks: [MusicTrack] = []
+            for item in items {
+                guard let snip = item["snippet"] as? [String: Any],
+                      let resId = snip["resourceId"] as? [String: Any],
+                      let vid = resId["videoId"] as? String, !vid.isEmpty else { continue }
+                let rawTitle = (snip["title"] as? String) ?? "Bài hát"
+                if rawTitle == "Deleted video" || rawTitle == "Private video" { continue }
+                let title = rawTitle.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'")
+                let ch = (snip["videoOwnerChannelTitle"] as? String) ?? (snip["channelTitle"] as? String) ?? "YouTube Music"
+                let thumbs = snip["thumbnails"] as? [String: Any]
+                let thumb = (thumbs?["medium"] as? [String: Any])?["url"] as? String ?? ""
+                tracks.append(MusicTrack(videoId: vid, title: title, channel: ch, thumbnailUrl: thumb))
+            }
+            DispatchQueue.main.async { completion(.success(tracks)) }
+        }.resume()
+    }
+
+    static func checkIpQualityAndUnlock(completion: @escaping (IpQualityReport) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let group = DispatchGroup()
+            var ip = "--"
+            var country = "--"
+            var isp = "--"
+            var isCleanRes = true
+            var ipTypeLabel = "🏠 Residential / ISP Sạch"
+            var baseScore = 88
+
+            let dcKeywords = ["amazon", "aws", "google cloud", "digitalocean", "vultr", "linode", "akamai", "ovh", "hetzner", "oracle", "azure", "microsoft", "alibaba", "tencent", "contabo", "choopa", "cloudflare", "datacamp", "m247", "leaseweb", "hosting", "datacenter", "vps", "server", "cloud"]
+
+            group.enter()
+            fetchPublicIp { res in
+                if case .success(let info) = res {
+                    ip = info.ip
+                    country = info.country
+                    isp = info.isp
+                    let lower = info.isp.lowercased()
+                    if dcKeywords.contains(where: { lower.contains($0) }) {
+                        isCleanRes = false
+                        ipTypeLabel = "🖥 Datacenter / VPS IP"
+                        baseScore = 62
+                    } else if !lower.isEmpty {
+                        isCleanRes = true
+                        ipTypeLabel = "🏠 Residential / ISP Sạch"
+                        baseScore = 92
+                    }
+                }
+                group.leave()
+            }
+
+            let targets: [(id: String, name: String, url: String)] = [
+                ("chatgpt", "ChatGPT", "https://chatgpt.com/robots.txt"),
+                ("claude", "Claude AI", "https://claude.ai/robots.txt"),
+                ("gemini", "Gemini AI", "https://gemini.google.com/robots.txt"),
+                ("youtube", "YouTube", "https://www.youtube.com/generate_204"),
+                ("tiktok", "TikTok", "https://www.tiktok.com/robots.txt"),
+                ("telegram", "Telegram", "https://core.telegram.org/favicon.ico")
+            ]
+            var results = [ServiceCheckItem?](repeating: nil, count: targets.count)
+            let lock = NSLock()
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 4.5
+            cfg.timeoutIntervalForResource = 5.0
+            let session = URLSession(configuration: cfg)
+
+            for (idx, t) in targets.enumerated() {
+                group.enter()
+                guard let url = URL(string: t.url) else { group.leave(); continue }
+                var req = URLRequest(url: url)
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                let start = DispatchTime.now()
+                session.dataTask(with: req) { _, resp, _ in
+                    let ms = max(1, Int((DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000))
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    let st: ServiceStatusKind = (code == 403 || code == 451) ? .restricted : ((200...499).contains(code) ? .ok(ms) : .unreachable)
+                    lock.lock()
+                    results[idx] = ServiceCheckItem(id: t.id, name: t.name, status: st)
+                    lock.unlock()
+                    group.leave()
+                }.resume()
+            }
+
+            // Netflix Full Region vs Originals-Only check
+            var netflixStatus = "✕ Chặn Netflix"
+            group.enter()
+            func probeCode(_ u: String, done: @escaping (Int) -> Void) {
+                guard let url = URL(string: u) else { done(0); return }
+                var req = URLRequest(url: url)
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                session.dataTask(with: req) { _, resp, _ in
+                    done((resp as? HTTPURLResponse)?.statusCode ?? 0)
+                }.resume()
+            }
+            probeCode("https://www.netflix.com/title/80018499") { codeFull in
+                if codeFull == 200 || codeFull == 301 || codeFull == 302 {
+                    netflixStatus = "✓ Netflix Full (Mở khoá vùng)"
+                    group.leave()
+                } else {
+                    probeCode("https://www.netflix.com/title/81280792") { codeOrig in
+                        netflixStatus = (codeOrig == 200 || codeOrig == 301 || codeOrig == 302) ? "⚠ Netflix Chỉ Originals" : "✕ Netflix bị chặn"
+                        group.leave()
+                    }
+                }
+            }
+
+            group.notify(queue: .main) {
+                session.finishTasksAndInvalidate()
+                let ordered = results.enumerated().map { idx, item in
+                    item ?? ServiceCheckItem(id: targets[idx].id, name: targets[idx].name, status: .unreachable)
+                }
+                let okAi = ordered.prefix(3).filter { if case .ok = $0.status { return true }; return false }.map { $0.name }
+                let aiSummary = okAi.isEmpty ? "✕ AI bị hạn chế" : "✓ Mở: \(okAi.joined(separator: ", "))"
+                let tt = ordered.first(where: { $0.id == "tiktok" })
+                let ttStatus: String
+                if let tt = tt, case .ok(let ms) = tt.status {
+                    ttStatus = "✓ TikTok Thông (\(ms) ms • \(country))"
+                } else {
+                    ttStatus = "⚠ TikTok hạn chế / không thông"
+                }
+                let bonus = (netflixStatus.hasPrefix("✓") ? 6 : 0) + (okAi.count >= 2 ? 4 : -10)
+                let finalScore = max(10, min(100, baseScore + bonus))
+                completion(IpQualityReport(
+                    ip: ip,
+                    country: country,
+                    isp: isp,
+                    ipTypeLabel: ipTypeLabel,
+                    isCleanResidential: isCleanRes,
+                    score: finalScore,
+                    netflixStatus: netflixStatus,
+                    aiSummary: aiSummary,
+                    tiktokStatus: ttStatus,
+                    services: ordered
+                ))
+            }
+        }
     }
 }
