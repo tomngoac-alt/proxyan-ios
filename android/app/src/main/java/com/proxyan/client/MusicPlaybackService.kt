@@ -154,7 +154,7 @@ object MusicController {
         notifyChanged()
     }
 
-    fun setPlaybackSpeed(speed: Double) {
+    fun applyPlaybackSpeed(speed: Double) {
         playbackSpeed = speed
         webSpeedCallback?.invoke(speed)
         notifyChanged()

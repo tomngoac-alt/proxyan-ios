@@ -445,7 +445,7 @@ fun MainActivity.buildMusicTab(): View {
         val speeds = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
         val idx = speeds.indexOfFirst { kotlin.math.abs(it - MusicController.playbackSpeed) < 0.05 }
         val next = speeds[(idx + 1) % speeds.size]
-        MusicController.setPlaybackSpeed(next)
+        MusicController.applyPlaybackSpeed(next)
         rebuildCurrentTab()
     }.apply { Ui.setMargins(this, 6, 0, 0, 0) }
     extraCtrlRow.addView(speedBtn)
