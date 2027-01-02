@@ -1386,11 +1386,12 @@ object NetworkChecker {
                 fun probeCode(u: String): Int {
                     var conn: HttpURLConnection? = null
                     return try {
-                        conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                        val c = (URL(u).openConnection() as HttpURLConnection).apply {
                             requestMethod = "GET"; connectTimeout = 4500; readTimeout = 4500; instanceFollowRedirects = false
                             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
                         }
-                        conn.responseCode
+                        conn = c
+                        c.responseCode
                     } catch (_: Throwable) { 0 } finally { try { conn?.disconnect() } catch (_: Throwable) {} }
                 }
                 try {
