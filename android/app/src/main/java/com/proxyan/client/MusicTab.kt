@@ -50,10 +50,21 @@ fun MainActivity.ensureMusicWebView(): WebView {
     MusicController.webPlayCallback = { vid ->
         val safeId = vid.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
         if (safeId.isNotEmpty()) {
+            wv.onResume()
+            wv.resumeTimers()
             val html = """
                 <!DOCTYPE html>
                 <html><head><meta name="viewport" content="width=device-width,initial-scale=1">
                 <style>html,body,#player{margin:0;padding:0;width:100%;height:100%;background:#0B1324;overflow:hidden;}</style>
+                <script>
+                (function(){
+                  try{
+                    Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});
+                    Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});
+                    document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);
+                  }catch(err){}
+                })();
+                </script>
                 </head><body><div id="player"></div>
                 <script src="https://www.youtube.com/iframe_api"></script>
                 <script>

@@ -25,18 +25,80 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     private var sleepTimer: Timer?
 
     private var avPlayer: AVPlayer?
-    fileprivate weak var webView: WKWebView?
+    private var loadedVideoId: String = ""
     private var remoteSetupDone = false
+
+    fileprivate lazy var persistentWebView: WKWebView = {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.allowsPictureInPictureMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        let ucc = WKUserContentController()
+        ucc.add(self, name: "musicBridge")
+        // Keep YouTube IFrame from pausing when screen locks / app backgrounds
+        let bgScript = WKUserScript(
+            source: """
+            (function(){
+              try {
+                Object.defineProperty(document, 'hidden', { get: function(){ return false; }, configurable: true });
+                Object.defineProperty(document, 'webkitHidden', { get: function(){ return false; }, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: function(){ return 'visible'; }, configurable: true });
+                Object.defineProperty(document, 'webkitVisibilityState', { get: function(){ return 'visible'; }, configurable: true });
+                var blockEvt = function(e){ e.stopImmediatePropagation(); };
+                document.addEventListener('visibilitychange', blockEvt, true);
+                document.addEventListener('webkitvisibilitychange', blockEvt, true);
+                window.addEventListener('pagehide', blockEvt, true);
+              } catch(err) {}
+            })();
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(bgScript)
+        cfg.userContentController = ucc
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.isOpaque = false
+        wv.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1)
+        wv.scrollView.isScrollEnabled = false
+        return wv
+    }()
 
     override init() {
         super.init()
         configureAudioSession()
         setupRemoteCommands()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackground),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         sleepTimer?.invalidate()
         avPlayer?.pause()
+    }
+
+    @objc private func handleAppDidEnterBackground() {
+        guard isPlaying, let cur = currentTrack, !cur.isLiveRadio else { return }
+        configureAudioSession()
+        let resumeJs = "if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self = self, self.isPlaying else { return }
+            self.persistentWebView.evaluateJavaScript(resumeJs, completionHandler: nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            guard let self = self, self.isPlaying else { return }
+            self.persistentWebView.evaluateJavaScript(resumeJs, completionHandler: nil)
+        }
     }
 
     func configureAudioSession() {
@@ -197,7 +259,7 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         if currentTrack?.isLiveRadio == true {
             avPlayer?.pause()
         } else {
-            webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", completionHandler: nil)
+            persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.pauseVideo){window.ytPlayer.pauseVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
     }
@@ -212,7 +274,7 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         if cur.isLiveRadio {
             avPlayer?.play()
         } else {
-            webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
+            persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
         }
         updateNowPlayingInfo()
     }
@@ -316,13 +378,19 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     // MARK: - Official YouTube IFrame Embed WebView Bridge
 
     private func stopWebPlayer() {
-        webView?.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.stopVideo){window.ytPlayer.stopVideo();}", completionHandler: nil)
-        webView?.loadHTMLString("<html><body style='background:#0B1324'></body></html>", baseURL: nil)
+        loadedVideoId = ""
+        persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.stopVideo){window.ytPlayer.stopVideo();}", completionHandler: nil)
+        persistentWebView.loadHTMLString("<html><body style='background:#0B1324'></body></html>", baseURL: nil)
     }
 
     private func loadYoutubeInWebView(videoId: String) {
         let safeId = videoId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
         guard !safeId.isEmpty else { return }
+        if loadedVideoId == safeId {
+            persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.playVideo){window.ytPlayer.playVideo();}", completionHandler: nil)
+            return
+        }
+        loadedVideoId = safeId
         let html = """
         <!DOCTYPE html>
         <html>
@@ -354,16 +422,11 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             }
           });
         }
-        document.addEventListener('visibilitychange', function() {
-          if (document.hidden && ytPlayer && ytPlayer.getPlayerState && ytPlayer.getPlayerState() === 2) {
-            setTimeout(function(){ try { ytPlayer.playVideo(); } catch(e){} }, 250);
-          }
-        });
         </script>
         </body>
         </html>
         """
-        webView?.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
+        persistentWebView.loadHTMLString(html, baseURL: URL(string: "https://www.youtube-nocookie.com"))
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -386,23 +449,10 @@ private struct MusicWebPlayerView: UIViewRepresentable {
     @ObservedObject var controller: ProxyanMusicController
 
     func makeUIView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.allowsInlineMediaPlayback = true
-        cfg.allowsPictureInPictureMediaPlayback = true
-        cfg.mediaTypesRequiringUserActionForPlayback = []
-        let ucc = WKUserContentController()
-        ucc.add(controller, name: "musicBridge")
-        cfg.userContentController = ucc
-        let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.isOpaque = false
-        wv.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1)
-        wv.scrollView.isScrollEnabled = false
-        controller.webView = wv
-        return wv
+        return controller.persistentWebView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        controller.webView = uiView
     }
 }
 
