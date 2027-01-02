@@ -250,23 +250,20 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.7
-          name: "Proxyan Client v5.7 — Per-App Split + Preset 1 chạm + Proxy Chain 2 tầng + Đa node dịch vụ + Traffic Inspector + WARP 1 chạm + Nhạc nền & Hẹn giờ ngủ"
+          tag_name: v5.8
+          name: "Proxyan Client v5.8 — Sửa phát nhạc nền tắt màn hình & giữ trình phát không tải lại + trọn bộ v5.7"
           body: |
-            Bản phát hành hợp nhất **v5.7** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v5.8** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v5.7:**
-            - **Chọn ứng dụng đi thẳng / qua VPN (Per-App Split Tunneling trên Android)** + nút bỏ qua nhanh app VN/Ngân hàng & **Preset Quy tắc 1 chạm** (Gaming, Xem phim/TikTok, 4G vượt bóp, Bảo mật tối đa) trên cả iOS & Android
-            - **Bắc cầu 2 tầng (Proxy Chain Entry → Exit)** & **Định tuyến đa node theo dịch vụ** (gán node riêng cho AI/ChatGPT/Claude, Media/YouTube/TikTok/Netflix, Mạng XH/Telegram/Discord)
-            - **Giám sát tên miền trực tiếp (Live Traffic Inspector)**: xem tên miền đi `PROXY`/`DIRECT`/`BLOCK` và bấm 1 chạm đưa vào Allowlist / Đi thẳng / Chặn
-            - **Cloudflare WARP 1 chạm (WireGuard miễn phí)** + **Tối ưu toàn bộ Sub** (ping song song, xóa node chết, tùy chọn tự gắn Clean IP cho node WS/TLS chậm)
-            - **Tab 🎵 Proxyan Music (iOS + Android)**: Tìm & nghe nhạc qua YouTube Data API v3 (nhập API Key cục bộ trên máy) + **Radio/Lofi không quảng cáo 24/7**, hỗ trợ **nghe nhạc nền khi tắt màn hình** và **hẹn giờ ngủ tùy chỉnh theo Phút hoặc Giờ**
-            - Giữ đầy đủ tính năng v5.6: Hẹn giờ VPN, Wi-Fi Auto-On, Carrier Auto-Profile, Auto-DPI Bypass, DNS Privacy/FakeDNS, AdBlock 3 mức, App Lock PIN (+ Face ID/Touch ID), Chẩn đoán toàn diện 1 chạm
+            **Sửa lỗi & nâng cấp trên v5.8:**
+            - **Sửa lỗi nhạc YouTube tự dừng khi tắt màn hình** (chèn script giữ `visibilityState = visible` + tự khôi phục phát nền `AVAudioSession` trên iOS & Android)
+            - **Sửa lỗi mở lại app / chuyển tab bị tải lại video YouTube từ đầu** (giữ 1 `persistentWebView` duy nhất xuyên suốt phiên chạy)
+            - Giữ đầy đủ tính năng v5.7: Per-App Split Tunneling, Preset 1 chạm, Proxy Chain 2 tầng, Định tuyến đa node dịch vụ, Live Traffic Inspector, Cloudflare WARP 1 chạm, Tối ưu toàn bộ Sub, Proxyan Music & Hẹn giờ ngủ tùy chỉnh Phút/Giờ
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

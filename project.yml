@@ -38,8 +38,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: ProxyanClient/ProxyanClient.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "5.7"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "5.8"
+        CURRENT_PROJECT_VERSION: "16"
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/Frameworks/LibXray"
@@ -76,8 +76,8 @@ targets:
         INFOPLIST_FILE: PacketTunnel/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: PacketTunnel/PacketTunnel.entitlements
-        MARKETING_VERSION: "5.7"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "5.8"
+        CURRENT_PROJECT_VERSION: "16"
         SKIP_INSTALL: YES
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
@@ -113,8 +113,8 @@ targets:
         INFOPLIST_FILE: ProxyanWidget/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: ProxyanWidget/ProxyanWidget.entitlements
-        MARKETING_VERSION: "5.7"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "5.8"
+        CURRENT_PROJECT_VERSION: "16"
         SKIP_INSTALL: YES
     dependencies:
       - sdk: WidgetKit.framework
