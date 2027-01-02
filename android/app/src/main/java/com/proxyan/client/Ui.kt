@@ -19,8 +19,8 @@ import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 
 object AppColors {
-    const val BG_DARK = 0xFF0B1324.toInt()
-    const val CARD_DARK = 0xFF111C33.toInt()
+    var BG_DARK = 0xFF0B1324.toInt()
+    var CARD_DARK = 0xFF111C33.toInt()
     const val PILL_DARK = 0xFF182640.toInt()
     const val BORDER_DARK = 0xFF243554.toInt()
     const val CYAN = 0xFF38BDF8.toInt()
@@ -31,6 +31,16 @@ object AppColors {
     const val TEXT_DIM = 0xFF64748B.toInt()
     const val RED = 0xFFEF4444.toInt()
     const val AMBER = 0xFFF59E0B.toInt()
+
+    fun applyTheme(mode: AppThemeMode) {
+        if (mode == AppThemeMode.AMOLED) {
+            BG_DARK = 0xFF000000.toInt()
+            CARD_DARK = 0xFF0B0D12.toInt()
+        } else {
+            BG_DARK = 0xFF0B1324.toInt()
+            CARD_DARK = 0xFF111C33.toInt()
+        }
+    }
 }
 
 object Ui {

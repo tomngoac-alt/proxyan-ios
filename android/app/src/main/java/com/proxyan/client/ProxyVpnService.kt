@@ -352,6 +352,7 @@ class ProxyVpnService : VpnService() {
                 SharedStore.appendLog("✓ Đã kết nối ${cfg.protocolType.badge} ${cfg.host}:${cfg.port}")
                 VpnManager.notifyChanged()
                 ProxyQuickTileService.requestSync(this)
+                ProxyanWidgetProvider.requestUpdate(this)
                 registerHandoverCallback()
                 startTelemetry()
                 startFailoverWatchdog()

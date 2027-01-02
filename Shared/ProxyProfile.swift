@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -292,6 +293,32 @@ public struct MusicTrack: Codable, Identifiable, Equatable {
         self.thumbnailUrl = thumbnailUrl
         self.streamUrl = streamUrl
         self.isLiveRadio = isLiveRadio
+    }
+}
+
+public struct MusicPlaylist: Codable, Identifiable, Equatable {
+    public let id: String
+    public var name: String
+    public var tracks: [MusicTrack]
+
+    public init(id: String = UUID().uuidString, name: String, tracks: [MusicTrack] = []) {
+        self.id = id
+        self.name = name
+        self.tracks = tracks
+    }
+}
+
+public enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
+    case midnight = "midnight"
+    case amoled = "amoled"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .midnight: return "🌌 Midnight (Mặc định)"
+        case .amoled: return "🖤 AMOLED Đen thuần (Tiết kiệm pin)"
+        }
     }
 }
 
@@ -2665,6 +2692,9 @@ public enum SharedStore {
     private static let keyAppLockPinHash = "proxyan_ios_app_lock_pin_hash_v56"
     private static let keyYoutubeApiKey = "proxyan_ios_youtube_api_key_v57"
     private static let keyMusicFavorites = "proxyan_ios_music_favorites_v57"
+    private static let keyMusicRecent = "proxyan_ios_music_recent_v61"
+    private static let keyMusicPlaylists = "proxyan_ios_music_playlists_v61"
+    private static let keyAppThemeMode = "proxyan_ios_theme_mode_v61"
     private static let logFileName = "proxyan_ios.log"
     private static let accessLogFileName = "xray_access.log"
 
@@ -2929,6 +2959,123 @@ public enum SharedStore {
         ioLock.lock()
         sharedDefaults.set(data, forKey: keyMusicFavorites)
         ioLock.unlock()
+    }
+
+    public static func loadMusicRecent() -> [MusicTrack] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let data = sharedDefaults.data(forKey: keyMusicRecent),
+              let list = try? JSONDecoder().decode([MusicTrack].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    public static func recordMusicRecent(_ track: MusicTrack) {
+        var list = loadMusicRecent()
+        list.removeAll { $0.id == track.id }
+        list.insert(track, at: 0)
+        if list.count > 30 { list = Array(list.prefix(30)) }
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyMusicRecent)
+        ioLock.unlock()
+    }
+
+    public static func loadMusicPlaylists() -> [MusicPlaylist] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        guard let data = sharedDefaults.data(forKey: keyMusicPlaylists),
+              let list = try? JSONDecoder().decode([MusicPlaylist].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    public static func saveMusicPlaylists(_ lists: [MusicPlaylist]) {
+        guard let data = try? JSONEncoder().encode(lists) else { return }
+        ioLock.lock()
+        sharedDefaults.set(data, forKey: keyMusicPlaylists)
+        ioLock.unlock()
+    }
+
+    public static var appThemeMode: AppThemeMode {
+        get {
+            ioLock.lock()
+            defer { ioLock.unlock() }
+            let raw = sharedDefaults.string(forKey: keyAppThemeMode) ?? "midnight"
+            return AppThemeMode(rawValue: raw) ?? .midnight
+        }
+        set {
+            ioLock.lock()
+            sharedDefaults.set(newValue.rawValue, forKey: keyAppThemeMode)
+            ioLock.unlock()
+        }
+    }
+
+    // MARK: - v6.1 Cross-Platform AES-256-GCM Encrypted Backup (iOS <-> Android)
+
+    private static func deriveBackupKey(password: String, salt: Data) -> SymmetricKey {
+        var hash = Data(SHA256.hash(data: salt + Data(password.utf8)))
+        for _ in 0..<4096 {
+            hash = Data(SHA256.hash(data: hash + salt))
+        }
+        return SymmetricKey(data: hash)
+    }
+
+    public static func isEncryptedBackup(_ raw: String) -> Bool {
+        guard let d = raw.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else {
+            return false
+        }
+        return (obj["proxyan_encrypted"] as? Bool) == true
+    }
+
+    public static func encryptBackupJson(_ plainJson: String, password: String) throws -> String {
+        let pwd = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pwd.isEmpty else {
+            throw NSError(domain: "com.proxyan.client", code: 90, userInfo: [NSLocalizedDescriptionKey: "Vui lòng nhập mật khẩu mã hóa."])
+        }
+        var saltBytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, saltBytes.count, &saltBytes)
+        let salt = Data(saltBytes)
+        let key = deriveBackupKey(password: pwd, salt: salt)
+        let sealed = try AES.GCM.seal(Data(plainJson.utf8), using: key)
+        let nonceData = Data(sealed.nonce)
+        let combinedCipherAndTag = sealed.ciphertext + sealed.tag
+        let envelope: [String: Any] = [
+            "proxyan_encrypted": true,
+            "v": 1,
+            "salt": salt.base64EncodedString(),
+            "iv": nonceData.base64EncodedString(),
+            "data": combinedCipherAndTag.base64EncodedString()
+        ]
+        let outData = try JSONSerialization.data(withJSONObject: envelope, options: [.prettyPrinted])
+        return String(data: outData, encoding: .utf8) ?? "{}"
+    }
+
+    public static func decryptBackupJson(_ encryptedJson: String, password: String) throws -> String {
+        guard let d = encryptedJson.trimmingCharacters(in: .whitespacesAndNewlines).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let saltB64 = obj["salt"] as? String,
+              let ivB64 = obj["iv"] as? String,
+              let dataB64 = obj["data"] as? String,
+              let salt = Data(base64Encoded: saltB64),
+              let iv = Data(base64Encoded: ivB64),
+              let combined = Data(base64Encoded: dataB64),
+              combined.count > 16 else {
+            throw NSError(domain: "com.proxyan.client", code: 91, userInfo: [NSLocalizedDescriptionKey: "File sao lưu mã hóa không hợp lệ."])
+        }
+        let key = deriveBackupKey(password: password.trimmingCharacters(in: .whitespacesAndNewlines), salt: salt)
+        let nonce = try AES.GCM.Nonce(data: iv)
+        let ct = combined.prefix(combined.count - 16)
+        let tag = combined.suffix(16)
+        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ct, tag: tag)
+        let plain = try AES.GCM.open(box, using: key)
+        guard let str = String(data: plain, encoding: .utf8) else {
+            throw NSError(domain: "com.proxyan.client", code: 92, userInfo: [NSLocalizedDescriptionKey: "Không giải mã được nội dung UTF-8."])
+        }
+        return str
     }
 
     public static let defaultAdFreeRadioStations: [MusicTrack] = [

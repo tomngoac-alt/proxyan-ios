@@ -19,7 +19,7 @@ final class UpdateChecker: ObservableObject {
     private var lastSilentCheckDate: Date?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "6.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "6.1"
     }
 
     func checkForUpdates(silent: Bool = false) {

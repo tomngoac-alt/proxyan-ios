@@ -17,8 +17,12 @@ private func reloadProxyanWidgets() {
 // MARK: - Theme & Helpers
 
 enum AppTheme {
-    static let bgDark = Color(red: 0.04, green: 0.05, blue: 0.08)
-    static let cardDark = Color(red: 0.08, green: 0.10, blue: 0.14)
+    static var bgDark: Color {
+        SharedStore.appThemeMode == .amoled ? Color.black : Color(red: 0.04, green: 0.05, blue: 0.08)
+    }
+    static var cardDark: Color {
+        SharedStore.appThemeMode == .amoled ? Color(red: 0.05, green: 0.06, blue: 0.08) : Color(red: 0.08, green: 0.10, blue: 0.14)
+    }
     static let pillDark = Color(red: 0.13, green: 0.16, blue: 0.22)
     static let borderDark = Color(red: 0.16, green: 0.20, blue: 0.27)
     static let primaryBlue = Color(red: 0.18, green: 0.50, blue: 0.95)
@@ -323,6 +327,12 @@ struct ContentView: View {
             .tag(3)
         }
         .accentColor(AppTheme.cyanAccent)
+        .overlay(alignment: .bottom) {
+            if selectedTab != 3 && music.currentTrack != nil {
+                FloatingMiniPlayerBar(music: music, onTapOpenMusic: { selectedTab = 3 })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .overlay {
             if appLock.isLocked {
                 AppLockOverlayView(lock: appLock)
@@ -1173,6 +1183,19 @@ private struct HomeTabView: View {
     @State private var searchText: String = ""
     @State private var sortByPing: Bool = false
     @State private var groupFilter: ServerGroupFilter = .all
+    @State private var countryFlagFilter: String = ""
+
+    private var availableCountryFlags: [String] {
+        var flags: [String] = []
+        for item in profiles {
+            if let first = item.displayFlagAndName.split(separator: " ").first.map(String.init),
+               first.unicodeScalars.contains(where: { $0.value >= 0x1F1E6 && $0.value <= 0x1F1FF }),
+               !flags.contains(first) {
+                flags.append(first)
+            }
+        }
+        return flags
+    }
 
     private var isConnected: Bool { vpn.status == .connected }
     private var isBusy: Bool { vpn.status == .connecting || vpn.status == .disconnecting || vpn.status == .reasserting }
@@ -1190,6 +1213,9 @@ private struct HomeTabView: View {
 
     private var displayedProfiles: [SavedProxyProfile] {
         var list = groupFilteredProfiles
+        if !countryFlagFilter.isEmpty {
+            list = list.filter { $0.displayFlagAndName.hasPrefix(countryFlagFilter) }
+        }
         if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
             let q = searchText.lowercased()
             list = list.filter {
@@ -1360,6 +1386,33 @@ private struct HomeTabView: View {
                         .cornerRadius(7)
                 }
                 .disabled(vpn.isPingingAll)
+            }
+
+            // v6.1: 1-Tap Country Filter chips
+            if !availableCountryFlags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button(action: { countryFlagFilter = "" }) {
+                            Text("🌍 Mọi nước")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(countryFlagFilter.isEmpty ? AppTheme.emerald : AppTheme.pillDark)
+                                .cornerRadius(7)
+                        }
+                        ForEach(availableCountryFlags, id: \.self) { fl in
+                            Button(action: { countryFlagFilter = (countryFlagFilter == fl) ? "" : fl }) {
+                                Text(fl)
+                                    .font(.system(size: 13))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(countryFlagFilter == fl ? AppTheme.emerald : AppTheme.pillDark)
+                                    .cornerRadius(7)
+                            }
+                        }
+                    }
+                }
             }
 
             HStack(spacing: 6) {
@@ -3364,6 +3417,8 @@ private struct SettingsTabView: View {
     let onResetConnections: () -> Void
     @State private var pinInput: String = ""
     @State private var pinMessage: String = ""
+    @State private var themeMode: AppThemeMode = SharedStore.appThemeMode
+    @State private var backupPassword: String = ""
 
     private func minuteToDate(_ minute: Int) -> Date {
         let m = max(0, min(1439, minute))
@@ -3476,6 +3531,35 @@ private struct SettingsTabView: View {
                             .font(.system(size: 14))
                             .foregroundColor(.white)
                             .onChange(of: config.autoFailover) { _ in SharedStore.saveConfig(config) }
+                    }
+                    .padding(14)
+                    .background(AppTheme.cardDark)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.borderDark, lineWidth: 1))
+                    .cornerRadius(14)
+
+                    // App Lock & Log Privacy Card (v5.6)
+                    // Theme Selector Card (v6.1)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("🎨 GIAO DIỆN (THEME — v6.1)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+                        HStack(spacing: 8) {
+                            ForEach(AppThemeMode.allCases) { mode in
+                                Button(action: {
+                                    themeMode = mode
+                                    SharedStore.appThemeMode = mode
+                                    vpn.infoBanner = "✓ Đã chuyển giao diện: \(mode.displayName)"
+                                }) {
+                                    Text(mode.displayName)
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 36)
+                                        .background(themeMode == mode ? AppTheme.emerald : AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
+                            }
+                        }
                     }
                     .padding(14)
                     .background(AppTheme.cardDark)
@@ -3781,6 +3865,66 @@ private struct SettingsTabView: View {
                                     .background(AppTheme.pillDark)
                                     .cornerRadius(8)
                             }
+                        }
+
+                        Divider().background(AppTheme.borderDark)
+
+                        Text("🔐 SAO LƯU MÃ HÓA AES-256 BẰNG MẬT KHẨU (iOS ↔ ANDROID)")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundColor(AppTheme.cyanAccent)
+
+                        SecureField("Nhập mật khẩu mã hóa / giải mã backup", text: $backupPassword)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                            .padding(9)
+                            .background(AppTheme.pillDark)
+                            .cornerRadius(8)
+                            .foregroundColor(.white)
+
+                        HStack(spacing: 8) {
+                            Button(action: {
+                                guard let plainData = SharedStore.exportBackupData(config: config, profiles: SharedStore.loadProfiles(), subscriptionGroups: subGroups),
+                                      let plainStr = String(data: plainData, encoding: .utf8) else { return }
+                                do {
+                                    let enc = try SharedStore.encryptBackupJson(plainStr, password: backupPassword)
+                                    UIPasteboard.general.string = enc
+                                    vpn.infoBanner = "🔐 Đã copy Backup mã hóa AES-256 vào Clipboard"
+                                } catch {
+                                    vpn.errorMessage = error.localizedDescription
+                                }
+                            }) {
+                                Text("🔐 Copy mã hóa AES-256")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .background(AppTheme.primaryBlue)
+                                    .cornerRadius(8)
+                            }
+                            .disabled(backupPassword.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                            Button(action: {
+                                guard let raw = UIPasteboard.general.string, !raw.isEmpty else {
+                                    vpn.errorMessage = "Clipboard trống."
+                                    return
+                                }
+                                do {
+                                    let plain = try SharedStore.decryptBackupJson(raw, password: backupPassword)
+                                    UIPasteboard.general.string = plain
+                                    onPasteBackupClipboard()
+                                } catch {
+                                    vpn.errorMessage = "Sai mật khẩu hoặc dữ liệu mã hóa không hợp lệ."
+                                }
+                            }) {
+                                Text("🔓 Giải mã & Khôi phục")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .background(AppTheme.emerald)
+                                    .cornerRadius(8)
+                            }
+                            .disabled(backupPassword.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                     }
                     .padding(14)

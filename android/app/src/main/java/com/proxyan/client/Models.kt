@@ -302,6 +302,44 @@ data class MusicTrack(
     }
 }
 
+data class MusicPlaylist(
+    val id: String = UUID.randomUUID().toString(),
+    var name: String,
+    val tracks: MutableList<MusicTrack> = mutableListOf()
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("tracks", JSONArray().apply { tracks.forEach { put(it.toJson()) } })
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MusicPlaylist {
+            val list = mutableListOf<MusicTrack>()
+            val arr = o.optJSONArray("tracks")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { list.add(MusicTrack.fromJson(it)) }
+                }
+            }
+            return MusicPlaylist(
+                id = o.optString("id", UUID.randomUUID().toString()),
+                name = o.optString("name", "Playlist"),
+                tracks = list
+            )
+        }
+    }
+}
+
+enum class AppThemeMode(val raw: String, val displayName: String) {
+    MIDNIGHT("midnight", "🌌 Midnight (Mặc định)"),
+    AMOLED("amoled", "🖤 AMOLED Đen thuần (Tiết kiệm pin)");
+
+    companion object {
+        fun fromRaw(v: String?): AppThemeMode = if ((v ?: "").lowercase(Locale.US) == "amoled") AMOLED else MIDNIGHT
+    }
+}
+
 data class CarrierProfileInfo(
     val carrierName: String,
     val recommendedSni: String,
@@ -1608,6 +1646,9 @@ object SharedStore {
     private const val KEY_APP_LOCK_PIN_HASH = "proxyan_app_lock_pin_hash_v56"
     private const val KEY_YOUTUBE_API_KEY = "proxyan_youtube_api_key_v57"
     private const val KEY_MUSIC_FAVORITES = "proxyan_music_favorites_v57"
+    private const val KEY_MUSIC_RECENT = "proxyan_music_recent_v61"
+    private const val KEY_MUSIC_PLAYLISTS = "proxyan_music_playlists_v61"
+    private const val KEY_APP_THEME_MODE = "proxyan_theme_mode_v61"
     private const val LOG_FILE = "proxyan.log"
     private const val ACCESS_LOG_FILE = "xray_access.log"
 
@@ -1789,6 +1830,102 @@ object SharedStore {
             tracks.forEach { arr.put(it.toJson()) }
             prefs.edit().putString(KEY_MUSIC_FAVORITES, arr.toString()).apply()
         }
+    }
+
+    fun loadMusicRecent(): MutableList<MusicTrack> = synchronized(ioLock) {
+        val raw = prefs.getString(KEY_MUSIC_RECENT, null) ?: return mutableListOf()
+        try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<MusicTrack>()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(MusicTrack.fromJson(it)) }
+            list
+        } catch (_: Throwable) { mutableListOf() }
+    }
+
+    fun recordMusicRecent(track: MusicTrack) {
+        val list = loadMusicRecent()
+        list.removeAll { it.id == track.id }
+        list.add(0, track)
+        val trimmed = if (list.size > 30) list.subList(0, 30) else list
+        synchronized(ioLock) {
+            val arr = JSONArray()
+            trimmed.forEach { arr.put(it.toJson()) }
+            prefs.edit().putString(KEY_MUSIC_RECENT, arr.toString()).apply()
+        }
+    }
+
+    fun loadMusicPlaylists(): MutableList<MusicPlaylist> = synchronized(ioLock) {
+        val raw = prefs.getString(KEY_MUSIC_PLAYLISTS, null) ?: return mutableListOf()
+        try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<MusicPlaylist>()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(MusicPlaylist.fromJson(it)) }
+            list
+        } catch (_: Throwable) { mutableListOf() }
+    }
+
+    fun saveMusicPlaylists(lists: List<MusicPlaylist>) {
+        synchronized(ioLock) {
+            val arr = JSONArray()
+            lists.forEach { arr.put(it.toJson()) }
+            prefs.edit().putString(KEY_MUSIC_PLAYLISTS, arr.toString()).apply()
+        }
+    }
+
+    var appThemeMode: AppThemeMode
+        get() = synchronized(ioLock) { AppThemeMode.fromRaw(prefs.getString(KEY_APP_THEME_MODE, "midnight")) }
+        set(v) { synchronized(ioLock) { prefs.edit().putString(KEY_APP_THEME_MODE, v.raw).apply() } }
+
+    // MARK: - v6.1 Cross-Platform AES-256-GCM Encrypted Backup (iOS <-> Android)
+
+    private fun deriveBackupKey(password: String, salt: ByteArray): ByteArray {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(salt)
+        md.update(password.toByteArray(Charsets.UTF_8))
+        var hash = md.digest()
+        repeat(4096) {
+            md.reset()
+            md.update(hash)
+            md.update(salt)
+            hash = md.digest()
+        }
+        return hash
+    }
+
+    fun isEncryptedBackup(raw: String): Boolean {
+        return try {
+            JSONObject(raw.trim()).optBoolean("proxyan_encrypted", false)
+        } catch (_: Throwable) { false }
+    }
+
+    fun encryptBackupJson(plainJson: String, password: String): String {
+        val pwd = password.trim()
+        if (pwd.isEmpty()) throw IllegalArgumentException("Vui lòng nhập mật khẩu mã hóa.")
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val key = deriveBackupKey(pwd, salt)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        val ctAndTag = cipher.doFinal(plainJson.toByteArray(Charsets.UTF_8))
+        return JSONObject().apply {
+            put("proxyan_encrypted", true)
+            put("v", 1)
+            put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+            put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+            put("data", Base64.encodeToString(ctAndTag, Base64.NO_WRAP))
+        }.toString(2)
+    }
+
+    fun decryptBackupJson(encryptedJson: String, password: String): String {
+        val obj = JSONObject(encryptedJson.trim())
+        val salt = Base64.decode(obj.getString("salt"), Base64.DEFAULT)
+        val iv = Base64.decode(obj.getString("iv"), Base64.DEFAULT)
+        val ctAndTag = Base64.decode(obj.getString("data"), Base64.DEFAULT)
+        val key = deriveBackupKey(password.trim(), salt)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ctAndTag)
+        return String(plain, Charsets.UTF_8)
     }
 
     val defaultAdFreeRadioStations: List<MusicTrack> = listOf(

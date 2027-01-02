@@ -250,20 +250,20 @@ jobs:
       - name: Publish Unified Release (iOS IPA/TIPA + Android APK)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v6.0
-          name: "Proxyan Client v6.0 — Giao diện YouTube Music ảnh bìa & nền mờ (iOS + Android) + Ảnh bìa màn hình khóa"
+          tag_name: v6.1
+          name: "Proxyan Client v6.1 — SeekBar & Mini-Player nhạc + Playlist/Shuffle + Backup AES-256 + Vân tay Android + Lọc Quốc gia + AMOLED + Widget Android"
           body: |
-            Bản phát hành hợp nhất **v6.0** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
+            Bản phát hành hợp nhất **v6.1** cho cả iOS (TrollStore) và Android (APK ký sẵn) — tải cả 2 nền tảng từ cùng 1 trang release.
 
             **Tải về:**
             - iOS: `ProxyanClient-TrollStore.ipa` / `ProxyanClient-TrollStore.tipa` (cài qua TrollStore, iOS 15.0+)
             - Android (máy mới 64-bit, nhẹ ~36 MB): `ProxyanClient-Android-arm64-v8a.apk`
             - Android (đầy đủ arm64 + armeabi-v7a): `ProxyanClient-Android.apk`
 
-            **Điểm mới nổi bật trên v6.0:**
-            - **Giao diện Proxyan Music chuẩn YouTube Music**: hiển thị **ảnh bìa video độ nét cao (`hqdefault`)**, **nền mờ theo màu ảnh bìa (iOS)**, tiêu đề bài hát & tên kênh rõ nét, kèm nút chuyển **🖼 Ảnh bìa / 📺 Video** không tải lại nhạc
-            - **Ảnh bìa từng bài hát trong danh sách** trên cả iOS & Android + **hiển thị ảnh bìa & tiêu đề trên màn hình khóa iPhone** (`MPNowPlayingInfoCenter`)
-            - Giữ trọn bộ tính năng v5.7–v5.8: phát nhạc nền tắt màn hình, hẹn giờ ngủ Phút/Giờ, Per-App Split, Preset 1 chạm, Proxy Chain 2 tầng, Đa node dịch vụ, Live Traffic Inspector, Cloudflare WARP 1 chạm, Tối ưu toàn bộ Sub
+            **Điểm mới nổi bật trên v6.1:**
+            - **🎵 Proxyan Music Pro**: Thanh tua thời gian (`SeekBar` / `Slider`) + hiển thị `01:23 / 03:45`, **Mini-Player nổi** khi chuyển sang tab khác, nút **Trộn bài (🔀 Shuffle)**, mục **🕘 Gần đây** & **📂 Playlist riêng**
+            - **🔐 Bảo mật hoàn thiện**: **Mở khóa Vân tay / Khuôn mặt** cho App Lock trên Android (`BiometricPrompt`) + **Sao lưu mã hóa AES-256-GCM bằng mật khẩu** tương thích chéo giữa iOS ↔ Android
+            - **🎨 Quản lý Node & Giao diện**: **Lọc node nhanh theo Quốc gia** (`🇻🇳 🇸🇬 🇯🇵 🇺🇸...`) 1 chạm trên Trang chủ, **Theme AMOLED đen thuần** tiết kiệm pin, và **Widget màn hình chính cho Android** (bật/tắt VPN 1 chạm đồng bộ với iOS Widget)
           files: |
             dist/ProxyanClient-TrollStore.ipa
             dist/ProxyanClient-TrollStore.tipa

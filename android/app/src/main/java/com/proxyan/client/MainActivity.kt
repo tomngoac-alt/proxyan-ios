@@ -60,6 +60,11 @@ class MainActivity : AppCompatActivity() {
     var searchQuery = ""
     var sortByPing = false
     var groupFilter = "all"
+    var countryFilter = ""
+    var backupPasswordDraft = ""
+    private lateinit var miniPlayerBar: LinearLayout
+    private lateinit var miniTitleTv: TextView
+    private lateinit var miniPlayBtn: TextView
 
     var isImportingSub = false
     var refreshingSubId: String? = null
@@ -81,7 +86,7 @@ class MainActivity : AppCompatActivity() {
     var isPingingAll = false
     var isPingingOne = false
 
-    var currentVersion = "6.0"
+    var currentVersion = "6.1"
     var xrayVersion = "Xray-core"
     var updateInfo: AppUpdateInfo? = null
     var updateStatus = ""
@@ -215,6 +220,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SharedStore.init(this)
+        AppColors.applyTheme(SharedStore.appThemeMode)
         currentVersion = SharedStore.appVersionName(this)
         config = SharedStore.loadConfig()
         profiles.clear()
@@ -324,6 +330,31 @@ class MainActivity : AppCompatActivity() {
             tv
         }
         root.addView(contentContainer)
+        // v6.1 Floating Mini-Player Bar above bottomBar
+        miniPlayerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xFF14223B.toInt())
+            setPadding(Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 6), Ui.dp(this@MainActivity, 10), Ui.dp(this@MainActivity, 6))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            visibility = View.GONE
+            setOnClickListener {
+                tabIndex = 3
+                rebuildCurrentTab()
+            }
+        }
+        miniTitleTv = Ui.text(this, "", 12f, AppColors.TEXT_MAIN, bold = true).apply { maxLines = 1 }
+        Ui.addRowItem(miniPlayerBar, miniTitleTv, 1f)
+        miniPlayBtn = Ui.smallButton(this, "⏸", AppColors.EMERALD, AppColors.TEXT_MAIN, 30) {
+            MusicController.togglePlayPause(this)
+            updateMiniPlayerUi()
+        }
+        miniPlayerBar.addView(miniPlayBtn)
+        miniPlayerBar.addView(Ui.smallButton(this, "⏭", AppColors.PILL_DARK, AppColors.TEXT_MAIN, 30) {
+            MusicController.playNext(this)
+            updateMiniPlayerUi()
+        }.apply { Ui.setMargins(this, 6, 0, 0, 0) })
+        root.addView(miniPlayerBar)
         root.addView(bottomBar)
         val wrapper = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -386,8 +417,80 @@ class MainActivity : AppCompatActivity() {
         }
         (unlockBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(this@MainActivity, 10)
         col.addView(unlockBtn)
+        if (Build.VERSION.SDK_INT >= 28) {
+            val bioBtn = Ui.actionButton(this, "👆 Mở khóa bằng Vân tay / Khuôn mặt", AppColors.BLUE, heightDp = 40, textSizeSp = 12.5f) {
+                triggerAndroidBiometricUnlock()
+            }
+            (bioBtn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(this@MainActivity, 10)
+            col.addView(bioBtn)
+        }
         overlay.addView(col)
         return overlay
+    }
+
+    fun triggerAndroidBiometricUnlock() {
+        if (Build.VERSION.SDK_INT < 28) return
+        try {
+            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("Mở khóa Proxyan")
+                .setSubtitle("Xác thực sinh trắc học để mở ứng dụng")
+                .setNegativeButton("Nhập PIN", mainExecutor) { _, _ -> }
+                .build()
+            prompt.authenticate(
+                android.os.CancellationSignal(),
+                mainExecutor,
+                object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) {
+                        runOnUiThread {
+                            appLocked = false
+                            appLockError = ""
+                            updateLockOverlay()
+                        }
+                    }
+                }
+            )
+        } catch (_: Throwable) {
+            toast("Thiết bị chưa cấu hình sinh trắc học — hãy nhập PIN.")
+        }
+    }
+
+    fun updateMiniPlayerUi() {
+        if (!::miniPlayerBar.isInitialized) return
+        val cur = MusicController.currentTrack
+        if (tabIndex != 3 && cur != null) {
+            miniPlayerBar.visibility = View.VISIBLE
+            miniTitleTv.text = "🎵 ${cur.title}"
+            miniPlayBtn.text = if (MusicController.isPlaying) "⏸" else "▶"
+        } else {
+            miniPlayerBar.visibility = View.GONE
+        }
+    }
+
+    fun copyEncryptedBackupClipboard(password: String) {
+        try {
+            val plain = SharedStore.exportBackupJson(config, profiles, subGroups)
+            val enc = SharedStore.encryptBackupJson(plain, password)
+            copyToClipboard("Proxyan Encrypted Backup", enc, "🔐 Đã copy Backup mã hóa AES-256 vào Clipboard")
+        } catch (t: Throwable) {
+            VpnManager.lastError = t.localizedMessage ?: "Lỗi mã hóa Backup"
+            rebuildCurrentTab()
+        }
+    }
+
+    fun restoreEncryptedBackupClipboard(password: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
+            if (raw.isEmpty()) {
+                toast("Clipboard trống")
+                return
+            }
+            val plain = SharedStore.decryptBackupJson(raw, password)
+            restoreBackupJson(plain, "Clipboard (AES-256)")
+        } catch (_: Throwable) {
+            VpnManager.lastError = "Sai mật khẩu hoặc dữ liệu mã hóa không hợp lệ."
+            rebuildCurrentTab()
+        }
     }
 
     private fun updateLockOverlay() {
@@ -467,6 +570,7 @@ class MainActivity : AppCompatActivity() {
         }
         contentContainer.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         updateBottomTabs()
+        updateMiniPlayerUi()
     }
 
     private fun updateBottomTabs() {
@@ -479,6 +583,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun refreshLiveLabels() {
+        updateMiniPlayerUi()
         liveUpdaters.forEach { try { it() } catch (_: Throwable) {} }
     }
 

@@ -156,13 +156,41 @@ fun MainActivity.buildSettingsTab(): View {
     liveUpdaters.add { updateSysBatteryUi() }
     root.addView(appCard)
 
+    // ==================== THEME SELECTOR (v6.1) ====================
+    val themeCard = Ui.card(ctx, 14)
+    themeCard.addView(Ui.sectionTitle(ctx, "🎨 GIAO DIỆN (THEME — v6.1)", AppColors.CYAN))
+    val themeRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+    val curTheme = SharedStore.appThemeMode
+    AppThemeMode.values().forEachIndexed { idx, mode ->
+        val b = Ui.actionButton(ctx, mode.displayName, if (curTheme == mode) AppColors.EMERALD else AppColors.PILL_DARK, heightDp = 36, textSizeSp = 11.5f) {
+            SharedStore.appThemeMode = mode
+            AppColors.applyTheme(mode)
+            VpnManager.infoBanner = "✓ Đã chuyển giao diện: ${mode.displayName}"
+            rebuildCurrentTab()
+        }
+        Ui.addRowItem(themeRow, b, 1f, if (idx == 0) 0 else 8)
+    }
+    themeCard.addView(themeRow)
+    root.addView(themeCard)
+
     // ==================== APP LOCK & LOG PRIVACY (v5.6) ====================
     val lockCard = Ui.card(ctx, 14)
     lockCard.addView(Ui.sectionTitle(ctx, "🔒 KHÓA ỨNG DỤNG & BẢO MẬT NHẬT KÝ (v5.6)", AppColors.CYAN))
     if (SharedStore.appLockEnabled && SharedStore.appLockPinHash.isNotEmpty()) {
-        lockCard.addView(Ui.text(ctx, "Đã bật khóa (PIN 4 số) — Tự khóa khi rời app.", 12f, AppColors.EMERALD, bold = true).apply {
+        lockCard.addView(Ui.text(ctx, "Đã bật khóa (PIN 4 số${if (SharedStore.appLockBiometricEnabled) " + Sinh trắc học" else ""}) — Tự khóa khi rời app.", 12f, AppColors.EMERALD, bold = true).apply {
             setPadding(0, Ui.dp(ctx, 8), 0, 0)
         })
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            lockCard.addView(settingsToggleBlock(
+                ctx,
+                "Mở khóa bằng Vân tay / Khuôn mặt (Biometric)",
+                null,
+                SharedStore.appLockBiometricEnabled
+            ) { v ->
+                SharedStore.appLockBiometricEnabled = v
+                rebuildCurrentTab()
+            })
+        }
         val lockBtnRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
         Ui.addRowItem(lockBtnRow, Ui.actionButton(ctx, "🔒 Khóa ngay", AppColors.BLUE, heightDp = 34, textSizeSp = 11.5f) {
             lockAppNow()
@@ -501,6 +529,21 @@ fun MainActivity.buildSettingsTab(): View {
         pasteBackupClipboard()
     }, 1f, 8)
     backupCard.addView(bRow2)
+
+    backupCard.addView(Ui.divider(ctx))
+    backupCard.addView(Ui.sectionTitle(ctx, "🔐 SAO LƯU MÃ HÓA AES-256 BẰNG MẬT KHẨU (iOS ↔ ANDROID)", AppColors.CYAN))
+    val encPwdEt = Ui.editText(ctx, backupPasswordDraft, "Nhập mật khẩu mã hóa / giải mã backup", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) { v ->
+        backupPasswordDraft = v
+    }.apply { (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 8) }
+    backupCard.addView(encPwdEt)
+    val bRow3 = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 8), 0, 0) }
+    Ui.addRowItem(bRow3, Ui.actionButton(ctx, "🔐 Copy mã hóa AES-256", AppColors.BLUE, heightDp = 34, textSizeSp = 11f) {
+        copyEncryptedBackupClipboard(backupPasswordDraft)
+    }, 1f)
+    Ui.addRowItem(bRow3, Ui.actionButton(ctx, "🔓 Giải mã & Khôi phục", AppColors.EMERALD, heightDp = 34, textSizeSp = 11f) {
+        restoreEncryptedBackupClipboard(backupPasswordDraft)
+    }, 1f, 8)
+    backupCard.addView(bRow3)
     root.addView(backupCard)
 
     // ==================== SHORTCUTS URL SCHEME CARD ====================

@@ -347,12 +347,13 @@ fun MainActivity.buildHomeTab(): View {
         val q = searchQuery.trim().lowercase(Locale.US)
         val filtered = profiles.filter { item ->
             val grpOk = groupFilter == "all" || item.subscriptionId == groupFilter
+            val flagOk = countryFilter.isEmpty() || item.displayFlagAndName.startsWith(countryFilter)
             val qOk = q.isEmpty() ||
                 item.name.lowercase(Locale.US).contains(q) ||
                 item.config.host.lowercase(Locale.US).contains(q) ||
                 "${item.config.port}".contains(q) ||
                 (item.groupName ?: "").lowercase(Locale.US).contains(q)
-            grpOk && qOk
+            grpOk && flagOk && qOk
         }
         val sorted = filtered.sortedWith(Comparator { a, b ->
             if (a.isPinned != b.isPinned) return@Comparator if (a.isPinned) -1 else 1
@@ -494,6 +495,31 @@ fun MainActivity.buildHomeTab(): View {
     root.addView(Ui.horizontalChips(ctx, chipsRow2).apply {
         (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 6)
     })
+
+    // v6.1: 1-Tap Country Filter chips auto-extracted from node flags
+    val availFlags = mutableListOf<String>()
+    for (p in profiles) {
+        val tok = p.displayFlagAndName.split(" ").firstOrNull().orEmpty()
+        if (tok.isNotEmpty() && CountryFlagDetector.hasExistingFlag(tok) && tok != "🌐" && tok != "📱" && !availFlags.contains(tok)) {
+            availFlags.add(tok)
+        }
+    }
+    if (availFlags.isNotEmpty()) {
+        val countryChips = mutableListOf<View>()
+        countryChips.add(Ui.chip(ctx, "🌍 Mọi nước", countryFilter.isEmpty(), AppColors.EMERALD) {
+            countryFilter = ""
+            rebuildCurrentTab()
+        })
+        for (fl in availFlags) {
+            countryChips.add(Ui.chip(ctx, fl, countryFilter == fl, AppColors.EMERALD) {
+                countryFilter = if (countryFilter == fl) "" else fl
+                rebuildCurrentTab()
+            })
+        }
+        root.addView(Ui.horizontalChips(ctx, countryChips).apply {
+            (layoutParams as? LinearLayout.LayoutParams)?.topMargin = Ui.dp(ctx, 6)
+        })
+    }
 
     listContainer.setPadding(0, Ui.dp(ctx, 10), 0, 0)
     root.addView(listContainer)

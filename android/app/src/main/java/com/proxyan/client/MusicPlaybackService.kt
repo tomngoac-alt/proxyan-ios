@@ -32,6 +32,9 @@ object MusicController {
     var isLoading: Boolean = false
     var errorMessage: String = ""
     var repeatOne: Boolean = false
+    var shuffleEnabled: Boolean = false
+    var currentTimeSec: Double = 0.0
+    var durationSec: Double = 0.0
 
     // Custom sleep timer (supports both minutes and hours)
     var sleepRemainingSeconds: Int = 0
@@ -43,6 +46,7 @@ object MusicController {
     var webPauseCallback: (() -> Unit)? = null
     var webResumeCallback: (() -> Unit)? = null
     var webStopCallback: (() -> Unit)? = null
+    var webSeekCallback: ((Double) -> Unit)? = null
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }
@@ -74,7 +78,10 @@ object MusicController {
         }
         currentTrack = track
         isPlaying = true
+        currentTimeSec = 0.0
+        durationSec = 0.0
         errorMessage = ""
+        try { SharedStore.recordMusicRecent(track) } catch (_: Throwable) {}
 
         if (track.isLiveRadio) {
             webStopCallback?.invoke()
@@ -125,12 +132,26 @@ object MusicController {
         notifyChanged()
     }
 
+    fun seekTo(sec: Double) {
+        val clamped = maxOf(0.0, sec)
+        currentTimeSec = clamped
+        webSeekCallback?.invoke(clamped)
+        notifyChanged()
+    }
+
     fun playNext(context: Context) {
         if (queue.isEmpty()) return
         val cur = currentTrack
         if (repeatOne && cur != null) {
             playTrack(context, cur)
             return
+        }
+        if (shuffleEnabled && queue.size > 1) {
+            val cands = queue.filter { it.id != cur?.id }
+            if (cands.isNotEmpty()) {
+                playTrack(context, cands.random())
+                return
+            }
         }
         val idx = if (cur != null) queue.indexOfFirst { it.id == cur.id } else -1
         val next = queue[(idx + 1).mod(queue.size)]

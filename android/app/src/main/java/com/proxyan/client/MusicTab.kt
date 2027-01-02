@@ -83,15 +83,25 @@ fun MainActivity.ensureMusicWebView(): WebView {
             @JavascriptInterface
             fun onState(state: String) {
                 runOnUiThread {
-                    when (state) {
-                        "ended" -> MusicController.playNext(this@ensureMusicWebView)
-                        "playing" -> {
+                    when {
+                        state == "ended" -> MusicController.playNext(this@ensureMusicWebView)
+                        state == "playing" -> {
                             MusicController.isPlaying = true
                             MusicController.notifyChanged()
                         }
-                        "paused" -> {
+                        state == "paused" -> {
                             MusicController.isPlaying = false
                             MusicController.notifyChanged()
+                        }
+                        state.startsWith("time|") -> {
+                            val parts = state.split("|")
+                            val ct = parts.getOrNull(1)?.toDoubleOrNull()
+                            val dur = parts.getOrNull(2)?.toDoubleOrNull()
+                            if (ct != null && dur != null && dur > 0.0) {
+                                MusicController.currentTimeSec = ct
+                                MusicController.durationSec = dur
+                                MusicController.notifyChanged()
+                            }
                         }
                     }
                 }
@@ -137,6 +147,15 @@ fun MainActivity.ensureMusicWebView(): WebView {
                       }
                     }
                   });
+                  setInterval(function(){
+                    try{
+                      if(ytPlayer&&ytPlayer.getCurrentTime&&ytPlayer.getDuration){
+                        var ct=ytPlayer.getCurrentTime()||0;
+                        var dur=ytPlayer.getDuration()||0;
+                        if(dur>0) AndroidMusicBridge.onState('time|'+ct.toFixed(1)+'|'+dur.toFixed(1));
+                      }
+                    }catch(err){}
+                  },1000);
                 }
                 </script></body></html>
             """.trimIndent()
@@ -152,6 +171,9 @@ fun MainActivity.ensureMusicWebView(): WebView {
     MusicController.webStopCallback = {
         wv.evaluateJavascript("if(window.ytPlayer&&window.ytPlayer.stopVideo){window.ytPlayer.stopVideo();}", null)
         wv.loadDataWithBaseURL(null, "<html><body style='background:#0B1324'></body></html>", "text/html", "utf-8", null)
+    }
+    MusicController.webSeekCallback = { sec ->
+        wv.evaluateJavascript("if(window.ytPlayer&&window.ytPlayer.seekTo){window.ytPlayer.seekTo($sec,true);}", null)
     }
     return wv
 }
@@ -239,6 +261,19 @@ fun MainActivity.buildMusicTab(): View {
                 MusicController.queue = favs
                 rebuildCurrentTab()
             }
+            "recent" -> {
+                val rec = SharedStore.loadMusicRecent()
+                MusicController.tracks = rec
+                MusicController.queue = rec
+                rebuildCurrentTab()
+            }
+            "playlists" -> {
+                val pls = SharedStore.loadMusicPlaylists()
+                val first = pls.firstOrNull()?.tracks ?: emptyList()
+                MusicController.tracks = first
+                MusicController.queue = first
+                rebuildCurrentTab()
+            }
             "trending" -> loadYoutubeQuery(null)
             "vpop" -> loadYoutubeQuery("Nhạc trẻ V-Pop hot nhất audio")
             "lofi" -> loadYoutubeQuery("Lofi chill nhạc không lời thư giãn")
@@ -270,7 +305,9 @@ fun MainActivity.buildMusicTab(): View {
         "lofi" to "🎧 Lofi Chill",
         "usuk" to "🌍 US-UK",
         "remix" to "⚡ Remix",
-        "favorites" to "❤️ Yêu thích"
+        "favorites" to "❤️ Yêu thích",
+        "recent" to "🕘 Gần đây",
+        "playlists" to "📂 Playlist"
     )
     val catChips = cats.map { (id, lbl) ->
         Ui.chip(ctx, lbl, MusicController.selectedCategory == id, AppColors.EMERALD) {
@@ -335,7 +372,41 @@ fun MainActivity.buildMusicTab(): View {
     playerCard.addView(nowTitleTv)
     playerCard.addView(nowSubTv)
 
+    // v6.1 Live SeekBar + Time Labels
+    val seekBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = Ui.dp(ctx, 8)
+        }
+    }
+    val seekBar = android.widget.SeekBar(ctx).apply {
+        max = 1000
+        setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {}
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+                val dur = MusicController.durationSec
+                if (dur > 0.0 && sb != null) {
+                    MusicController.seekTo((sb.progress / 1000.0) * dur)
+                }
+            }
+        })
+    }
+    val timeRow = Ui.hRow(ctx)
+    val curTimeTv = Ui.text(ctx, "00:00", 10.5f, AppColors.TEXT_SUB, mono = true)
+    val durTimeTv = Ui.text(ctx, "00:00", 10.5f, AppColors.TEXT_SUB, mono = true).apply { gravity = Gravity.END }
+    Ui.addRowItem(timeRow, curTimeTv, 1f)
+    Ui.addRowItem(timeRow, durTimeTv, 1f)
+    seekBox.addView(seekBar)
+    seekBox.addView(timeRow)
+    playerCard.addView(seekBox)
+
     val ctrlRow = Ui.hRow(ctx)
+    val shufBtn = Ui.actionButton(ctx, "🔀", if (MusicController.shuffleEnabled) AppColors.BLUE else AppColors.PILL_DARK, heightDp = 38, textSizeSp = 15f) {
+        MusicController.shuffleEnabled = !MusicController.shuffleEnabled
+        rebuildCurrentTab()
+    }
     val prevBtn = Ui.actionButton(ctx, "⏮", AppColors.PILL_DARK, heightDp = 38, textSizeSp = 15f) {
         MusicController.playPrevious(ctx)
         rebuildCurrentTab()
@@ -352,10 +423,11 @@ fun MainActivity.buildMusicTab(): View {
         MusicController.repeatOne = !MusicController.repeatOne
         rebuildCurrentTab()
     }
-    Ui.addRowItem(ctrlRow, prevBtn, 0.8f)
-    Ui.addRowItem(ctrlRow, playBtn, 1.8f, 6)
-    Ui.addRowItem(ctrlRow, nextBtn, 0.8f, 6)
-    Ui.addRowItem(ctrlRow, repBtn, 0.7f, 6)
+    Ui.addRowItem(ctrlRow, shufBtn, 0.7f)
+    Ui.addRowItem(ctrlRow, prevBtn, 0.7f, 5)
+    Ui.addRowItem(ctrlRow, playBtn, 1.7f, 5)
+    Ui.addRowItem(ctrlRow, nextBtn, 0.7f, 5)
+    Ui.addRowItem(ctrlRow, repBtn, 0.7f, 5)
     playerCard.addView(ctrlRow)
 
     // Custom Sleep Timer (Minutes or Hours)
@@ -419,6 +491,14 @@ fun MainActivity.buildMusicTab(): View {
         }
         playBtn.text = if (MusicController.isPlaying) "⏸ Tạm dừng" else "▶ Tiếp tục"
         playBtn.background = Ui.roundedBg(ctx, if (MusicController.isPlaying) AppColors.AMBER else AppColors.EMERALD, 9)
+        if (cur != null && !cur.isLiveRadio && MusicController.durationSec > 0.0) {
+            seekBox.visibility = View.VISIBLE
+            seekBar.progress = ((MusicController.currentTimeSec / MusicController.durationSec).coerceIn(0.0, 1.0) * 1000).toInt()
+            curTimeTv.text = MusicController.formatCountdown(MusicController.currentTimeSec.toInt())
+            durTimeTv.text = MusicController.formatCountdown(MusicController.durationSec.toInt())
+        } else {
+            seekBox.visibility = View.GONE
+        }
         if (MusicController.sleepRemainingSeconds > 0) {
             countdownTv.text = "🌙 ${MusicController.formatCountdown(MusicController.sleepRemainingSeconds)}"
             countdownTv.visibility = View.VISIBLE
@@ -436,6 +516,57 @@ fun MainActivity.buildMusicTab(): View {
         val errCard = Ui.card(ctx, 10)
         errCard.addView(Ui.text(ctx, MusicController.errorMessage, 11.5f, AppColors.AMBER, bold = true))
         root.addView(errCard)
+    }
+
+    // v6.1 Custom Playlists Card
+    if (MusicController.selectedCategory == "playlists") {
+        val plCard = Ui.card(ctx, 12)
+        plCard.addView(Ui.sectionTitle(ctx, "📂 PLAYLIST CỦA BẠN", AppColors.CYAN))
+        var draftPl = ""
+        val addRow = Ui.hRow(ctx).apply { setPadding(0, Ui.dp(ctx, 6), 0, Ui.dp(ctx, 6)) }
+        Ui.addRowItem(addRow, Ui.editText(ctx, "", "Tên playlist mới (vd: Nhạc ngủ, Gym)", InputType.TYPE_CLASS_TEXT) { draftPl = it }, 1f)
+        addRow.addView(Ui.smallButton(ctx, "+ Tạo", AppColors.EMERALD, AppColors.TEXT_MAIN, 38) {
+            val clean = draftPl.trim()
+            if (clean.isNotEmpty()) {
+                val pls = SharedStore.loadMusicPlaylists()
+                pls.add(0, MusicPlaylist(name = clean))
+                SharedStore.saveMusicPlaylists(pls)
+                rebuildCurrentTab()
+            }
+        }.apply { Ui.setMargins(this, 8, 0, 0, 0) })
+        plCard.addView(addRow)
+        for (pl in SharedStore.loadMusicPlaylists()) {
+            val row = Ui.hRow(ctx).apply {
+                background = Ui.roundedBg(ctx, AppColors.PILL_DARK, 9)
+                setPadding(Ui.dp(ctx, 10), Ui.dp(ctx, 8), Ui.dp(ctx, 8), Ui.dp(ctx, 8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Ui.dp(ctx, 6)
+                }
+                isClickable = true
+                setOnClickListener {
+                    MusicController.tracks = pl.tracks
+                    MusicController.queue = pl.tracks
+                    pl.tracks.firstOrNull()?.let { MusicController.playTrack(ctx, it, pl.tracks) }
+                    rebuildCurrentTab()
+                }
+            }
+            Ui.addRowItem(row, Ui.text(ctx, "📂 ${pl.name} (${pl.tracks.size} bài)", 12.5f, AppColors.TEXT_MAIN, bold = true), 1f)
+            val cur = MusicController.currentTrack
+            if (cur != null) {
+                row.addView(Ui.smallButton(ctx, "+ Bài đang phát", AppColors.BG_DARK, AppColors.EMERALD, 28) {
+                    val pls = SharedStore.loadMusicPlaylists()
+                    val hit = pls.firstOrNull { it.id == pl.id }
+                    if (hit != null && hit.tracks.none { it.id == cur.id }) {
+                        hit.tracks.add(0, cur)
+                        SharedStore.saveMusicPlaylists(pls)
+                        toast("✓ Đã thêm vào ${pl.name}")
+                        rebuildCurrentTab()
+                    }
+                })
+            }
+            plCard.addView(row)
+        }
+        root.addView(plCard)
     }
 
     // Track List

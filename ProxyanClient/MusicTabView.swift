@@ -11,12 +11,17 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
     @Published var selectedCategory: String = "radio"
     @Published var tracks: [MusicTrack] = SharedStore.defaultAdFreeRadioStations
     @Published var favorites: [MusicTrack] = SharedStore.loadMusicFavorites()
+    @Published var recentTracks: [MusicTrack] = SharedStore.loadMusicRecent()
+    @Published var playlists: [MusicPlaylist] = SharedStore.loadMusicPlaylists()
     @Published var queue: [MusicTrack] = SharedStore.defaultAdFreeRadioStations
     @Published var currentTrack: MusicTrack? = nil
     @Published var isPlaying: Bool = false
     @Published var isLoading: Bool = false
     @Published var errorMessage: String = ""
     @Published var repeatOne: Bool = false
+    @Published var shuffleEnabled: Bool = false
+    @Published var currentTimeSec: Double = 0
+    @Published var durationSec: Double = 0
 
     // Custom sleep timer (supports both minutes and hours)
     @Published var sleepRemainingSeconds: Int = 0
@@ -204,6 +209,14 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             favorites = SharedStore.loadMusicFavorites()
             tracks = favorites
             queue = favorites
+        case "recent":
+            recentTracks = SharedStore.loadMusicRecent()
+            tracks = recentTracks
+            queue = recentTracks
+        case "playlists":
+            playlists = SharedStore.loadMusicPlaylists()
+            tracks = playlists.first?.tracks ?? []
+            queue = tracks
         case "trending":
             loadYoutube(query: nil)
         case "vpop":
@@ -259,7 +272,11 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         }
         currentTrack = track
         isPlaying = true
+        currentTimeSec = 0
+        durationSec = 0
         errorMessage = ""
+        SharedStore.recordMusicRecent(track)
+        recentTracks = SharedStore.loadMusicRecent()
 
         if track.isLiveRadio {
             stopWebPlayer()
@@ -315,11 +332,39 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
         updateNowPlayingInfo()
     }
 
+    func seekTo(_ seconds: Double) {
+        let clamped = max(0, seconds)
+        currentTimeSec = clamped
+        persistentWebView.evaluateJavaScript("if(window.ytPlayer && window.ytPlayer.seekTo){window.ytPlayer.seekTo(\(clamped), true);}", completionHandler: nil)
+    }
+
+    func createPlaylist(name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        playlists.insert(MusicPlaylist(name: clean), at: 0)
+        SharedStore.saveMusicPlaylists(playlists)
+    }
+
+    func addTrack(_ track: MusicTrack, toPlaylistId pid: String) {
+        guard let idx = playlists.firstIndex(where: { $0.id == pid }) else { return }
+        if !playlists[idx].tracks.contains(where: { $0.id == track.id }) {
+            playlists[idx].tracks.insert(track, at: 0)
+            SharedStore.saveMusicPlaylists(playlists)
+        }
+    }
+
     func playNext() {
         guard !queue.isEmpty else { return }
         if repeatOne, let cur = currentTrack {
             playTrack(cur)
             return
+        }
+        if shuffleEnabled && queue.count > 1 {
+            let candidates = queue.filter { $0.id != currentTrack?.id }
+            if let pick = candidates.randomElement() {
+                playTrack(pick)
+                return
+            }
         }
         guard let cur = currentTrack, let idx = queue.firstIndex(where: { $0.id == cur.id }) else {
             playTrack(queue[0])
@@ -448,6 +493,15 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
               }
             }
           });
+          setInterval(function(){
+            try {
+              if (ytPlayer && ytPlayer.getCurrentTime && ytPlayer.getDuration) {
+                var ct = ytPlayer.getCurrentTime() || 0;
+                var dur = ytPlayer.getDuration() || 0;
+                if (dur > 0) window.webkit.messageHandlers.musicBridge.postMessage('time|' + ct.toFixed(1) + '|' + dur.toFixed(1));
+              }
+            } catch(err){}
+          }, 1000);
         }
         </script>
         </body>
@@ -467,7 +521,82 @@ final class ProxyanMusicController: NSObject, ObservableObject, WKScriptMessageH
             } else if str == "paused" {
                 self.isPlaying = false
                 self.updateNowPlayingInfo()
+            } else if str.hasPrefix("time|") {
+                let parts = str.split(separator: "|")
+                if parts.count == 3, let ct = Double(parts[1]), let dur = Double(parts[2]), dur > 0 {
+                    self.currentTimeSec = ct
+                    self.durationSec = dur
+                }
             }
+        }
+    }
+}
+
+struct FloatingMiniPlayerBar: View {
+    @ObservedObject var music: ProxyanMusicController
+    let onTapOpenMusic: () -> Void
+
+    var body: some View {
+        if let cur = music.currentTrack {
+            HStack(spacing: 10) {
+                Button(action: onTapOpenMusic) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            if let url = music.resolvedThumbnailURL(for: cur) {
+                                AsyncImage(url: url) { phase in
+                                    if case .success(let img) = phase {
+                                        img.resizable().aspectRatio(contentMode: .fill)
+                                    } else {
+                                        AppTheme.pillDark
+                                    }
+                                }
+                            } else {
+                                AppTheme.pillDark
+                                Image(systemName: cur.isLiveRadio ? "radio.fill" : "music.note")
+                                    .foregroundColor(.white)
+                            }
+                        }
+                        .frame(width: 42, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(cur.title)
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                            Text(cur.channel)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(AppTheme.textSub)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                }
+                Button(action: { music.togglePlayPause() }) {
+                    Image(systemName: music.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 34, height: 34)
+                        .background(AppTheme.emerald)
+                        .cornerRadius(8)
+                }
+                Button(action: { music.playNext() }) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 32, height: 34)
+                        .background(AppTheme.pillDark)
+                        .cornerRadius(8)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(AppTheme.cardDark.opacity(0.97))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.emerald.opacity(0.6), lineWidth: 1))
+            .cornerRadius(12)
+            .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 4)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 54)
         }
     }
 }
@@ -488,6 +617,7 @@ struct MusicTabView: View {
     @State private var showApiKeyBox: Bool = false
     @State private var draftApiKey: String = ""
     @State private var showVideoPlayer: Bool = false
+    @State private var newPlaylistName: String = ""
 
     private let categories: [(id: String, label: String)] = [
         ("radio", "📻 Radio Không QC"),
@@ -496,7 +626,9 @@ struct MusicTabView: View {
         ("lofi", "🎧 Lofi Chill"),
         ("usuk", "🌍 US-UK"),
         ("remix", "⚡ Remix"),
-        ("favorites", "❤️ Yêu thích")
+        ("favorites", "❤️ Yêu thích"),
+        ("recent", "🕘 Gần đây"),
+        ("playlists", "📂 Playlist")
     ]
 
     var body: some View {
@@ -678,7 +810,37 @@ struct MusicTabView: View {
                             }
                             .padding(.top, 2)
 
-                            HStack(spacing: 10) {
+                            // v6.1 Live Seek Bar (01:23 / 03:45) for YouTube tracks
+                            if !cur.isLiveRadio && music.durationSec > 0 {
+                                VStack(spacing: 2) {
+                                    Slider(
+                                        value: Binding(
+                                            get: { min(music.currentTimeSec, music.durationSec) },
+                                            set: { music.seekTo($0) }
+                                        ),
+                                        in: 0...max(1, music.durationSec)
+                                    )
+                                    .accentColor(AppTheme.emerald)
+                                    HStack {
+                                        Text(music.formatCountdown(Int(music.currentTimeSec)))
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(Color.white.opacity(0.8))
+                                        Spacer()
+                                        Text(music.formatCountdown(Int(music.durationSec)))
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(Color.white.opacity(0.8))
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Button(action: { music.shuffleEnabled.toggle() }) {
+                                    Text("🔀")
+                                        .font(.system(size: 15))
+                                        .frame(width: 40, height: 38)
+                                        .background(music.shuffleEnabled ? AppTheme.primaryBlue : AppTheme.pillDark)
+                                        .cornerRadius(9)
+                                }
                                 Button(action: { music.playPrevious() }) {
                                     Text("⏮")
                                         .font(.system(size: 16))
@@ -816,6 +978,69 @@ struct MusicTabView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(AppTheme.cardDark)
                             .cornerRadius(10)
+                    }
+
+                    // v6.1 Custom Playlists Bar when "playlists" category selected
+                    if music.selectedCategory == "playlists" {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("📂 PLAYLIST CỦA BẠN")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(AppTheme.cyanAccent)
+                            HStack(spacing: 8) {
+                                TextField("Tên playlist mới (vd: Nhạc ngủ, Gym)", text: $newPlaylistName)
+                                    .padding(9)
+                                    .background(AppTheme.pillDark)
+                                    .cornerRadius(8)
+                                    .foregroundColor(.white)
+                                Button("+ Tạo") {
+                                    music.createPlaylist(name: newPlaylistName)
+                                    newPlaylistName = ""
+                                }
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(AppTheme.emerald)
+                                .cornerRadius(8)
+                            }
+                            ForEach(music.playlists) { pl in
+                                HStack {
+                                    Button(action: {
+                                        music.tracks = pl.tracks
+                                        music.queue = pl.tracks
+                                        if let first = pl.tracks.first { music.playTrack(first, inList: pl.tracks) }
+                                    }) {
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text("📂 \(pl.name)")
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundColor(.white)
+                                            Text("\(pl.tracks.count) bài hát")
+                                                .font(.system(size: 10.5))
+                                                .foregroundColor(AppTheme.textSub)
+                                        }
+                                    }
+                                    Spacer()
+                                    if let cur = music.currentTrack {
+                                        Button("+ Bài đang phát") {
+                                            music.addTrack(cur, toPlaylistId: pl.id)
+                                        }
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundColor(AppTheme.emerald)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(AppTheme.bgDark)
+                                        .cornerRadius(7)
+                                    }
+                                }
+                                .padding(9)
+                                .background(AppTheme.pillDark)
+                                .cornerRadius(9)
+                            }
+                        }
+                        .padding(12)
+                        .background(AppTheme.cardDark)
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.borderDark, lineWidth: 1))
+                        .cornerRadius(12)
                     }
 
                     // Track List
